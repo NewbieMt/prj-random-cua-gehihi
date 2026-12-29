@@ -1,3 +1,42 @@
-[gd_scene format=3]
+[gd_scene format=3 load_steps=6]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="PackedScene" path="res://scenes/combat_world.tscn" id="2_combat_world"]
+[ext_resource type="Script" path="res://scripts/galaxy_ui.gd" id="3_galaxy_ui"]
+[ext_resource type="Script" path="res://scripts/hangar_ui.gd" id="4_hangar_ui"]
+[ext_resource type="Script" path="res://scripts/combat_hud.gd" id="5_combat_hud"]
 
 [node name="Main" type="Node"]
+script = ExtResource("1_main")
+
+[node name="CombatWorld" parent="." instance=ExtResource("2_combat_world")]
+visible = false
+
+[node name="UILayer" type="CanvasLayer" parent="."]
+
+[node name="SafeMargin" type="MarginContainer" parent="UILayer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="GalaxyUI" type="Control" parent="UILayer/SafeMargin"]
+layout_mode = 2
+script = ExtResource("3_galaxy_ui")
+
+[node name="HangarUI" type="Control" parent="UILayer/SafeMargin"]
+visible = false
+layout_mode = 2
+script = ExtResource("4_hangar_ui")
+
+[node name="CombatHUD" type="Control" parent="UILayer/SafeMargin"]
+visible = false
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("5_combat_hud")
+
+[node name="BgmPlayer" type="AudioStreamPlayer" parent="."]
+
+[node name="SfxPlayer" type="AudioStreamPlayer" parent="."]

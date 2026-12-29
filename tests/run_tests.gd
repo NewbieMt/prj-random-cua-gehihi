@@ -1710,6 +1710,33 @@ func _test_exp2_anomalies_and_boss_phases() -> void:
 		"Exp2 boss_leviathan enters Phase 2 at <= 55% HP and spawns 2 interceptor escorts",
 		"phase=%d enemies=%d->%d" % [b_levi.boss_phase, pre_levi_enemies, world.get_enemy_ships().size()])
 
+	# 6. Regression: boss_leviathan transitioning to Phase 2 inside black_hole EH during step_simulation retains all 3 ships
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	var bh_eh = world.get_anomalies()[0]
+	var b_levi_eh := world.spawn_enemy("boss_leviathan", bh_eh.center + Vector3(0.5, 0.0, 0.0), true)
+	b_levi_eh.apply_core_damage(b_levi_eh.get_shield_hp())
+	var levi_core_uid: int = b_levi_eh.grid.get_core_uid()
+	b_levi_eh.grid.modules[levi_core_uid]["hp"] = b_levi_eh.get_core_max_hp() * 0.55 + 0.05
+	b_levi_eh.grid.recompute_stats()
+	world.get_player_ship().position = Vector3(0.0, 0.0, 40.0)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	world.step_simulation(0.05)
+	var escorts_count: int = 0
+	for s in world.get_enemy_ships():
+		if s != null and not s.destroyed and s.preset_id == "interceptor":
+			escorts_count += 1
+	_check(
+		b_levi_eh.boss_phase == 2
+		and world.get_enemy_ships().size() == 3
+		and world.get_enemy_ships().has(b_levi_eh)
+		and escorts_count == 2,
+		"Exp2 regression: boss_leviathan Phase 2 inside EH during step_simulation retains boss + 2 interceptor escorts",
+		"phase=%d total=%d escorts=%d" % [b_levi_eh.boss_phase, world.get_enemy_ships().size(), escorts_count])
+
 	world.clear_world()
 	await process_frame
 	world.queue_free()

@@ -418,6 +418,9 @@ func step_simulation(dt: float) -> void:
 			_apply_wormhole_to_ship(e, portal_specs)
 			_apply_arena_leash(e, dt)
 			alive_enemies.append(e)
+	for extra in enemy_ships:
+		if extra != null and is_instance_valid(extra) and not extra.destroyed and not alive_enemies.has(extra):
+			alive_enemies.append(extra)
 	enemy_ships = alive_enemies
 
 	_step_projectiles(dt, portal_specs)
@@ -897,7 +900,7 @@ func _on_boss_phase_changed(ship: ShipActor, new_phase: int) -> void:
 	if ship.preset_id == "boss_singularity":
 		var anom_pos: Vector3 = _clamp_spawn_pos(ship.position + Vector3(14.0, 0.0, 0.0))
 		spawn_anomaly_typed("black_hole", anom_pos)
-		sfx_event.emit("attach")
+		sfx_event.emit("boss_spawn")
 	elif ship.preset_id == "boss_leviathan":
 		spawn_enemy("interceptor", _clamp_spawn_pos(ship.position + Vector3(-10.0, 0.0, 4.0)), false)
 		spawn_enemy("interceptor", _clamp_spawn_pos(ship.position + Vector3(10.0, 0.0, 4.0)), false)

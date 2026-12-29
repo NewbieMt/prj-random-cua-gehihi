@@ -1,0 +1,46 @@
+[gd_scene format=3 load_steps=7]
+
+[ext_resource type="Script" path="res://scripts/combat_world.gd" id="1_combat_world"]
+[ext_resource type="Texture2D" path="res://assets/textures/space_bg.png" id="2_space_bg"]
+
+[sub_resource type="Environment" id="Environment_space"]
+background_mode = 1
+background_color = Color(0.015, 0.02, 0.04, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.28, 0.34, 0.48, 1)
+ambient_light_energy = 0.9
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_backdrop"]
+size = Vector2(240, 240)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_backdrop"]
+shading_mode = 0
+albedo_texture = ExtResource("2_space_bg")
+uv1_scale = Vector3(2, 2, 1)
+
+[node name="CombatWorld" type="Node3D"]
+script = ExtResource("1_combat_world")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_space")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 20, 0)
+light_energy = 1.4
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.139173, 0.990268, 0, -0.990268, 0.139173, 0, 42, 0)
+fov = 45.0
+
+[node name="SpaceBackdrop" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -8, 0)
+mesh = SubResource("PlaneMesh_backdrop")
+material_override = SubResource("StandardMaterial3D_backdrop")
+
+[node name="Anomalies" type="Node3D" parent="."]
+
+[node name="Ships" type="Node3D" parent="."]
+
+[node name="Projectiles" type="Node3D" parent="."]
+
+[node name="Pickups" type="Node3D" parent="."]

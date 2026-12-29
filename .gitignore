@@ -1,0 +1,28 @@
+# Godot 4 generated files
+.godot/
+*.translation
+
+# Export builds
+builds/
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Logs, temp, and OS files
+*.tmp
+*.log
+*.bak
+*.swp
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Environment and secrets
+.env
+*.env
+.env.*
+*.key
+*.pem
+*secret*

@@ -5,13 +5,14 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
-	print("=== Event Horizon 2.5D M2 + M3 Headless Test Suite ===")
+	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4) ===")
 	_test_polyomino_rotation_and_placement()
 	_test_removal_detach_slots_and_snapshot()
 	_test_living_grid_combos()
 	_test_gravity_math()
 	_test_game_data_and_mesh_builder()
 	await _run_m3_integration_tests()
+	await _run_m4_e2e_tests()
 	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -748,3 +749,150 @@ func _test_m3_waves_boss_clear_and_defeat_revert(world: CombatWorld) -> void:
 	_check(revert_grid.modules.size() == snap_count,
 		"M3 player defeat reverts mid-combat hot-attached module to pre-combat snapshot",
 		"expected %d, got %d" % [snap_count, revert_grid.modules.size()])
+
+
+func _run_m4_e2e_tests() -> void:
+	print("--- M4 End-to-End Loop & Multi-Touch Tests ---")
+	var sv := SubViewport.new()
+	sv.size = Vector2i(1280, 720)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	get_root().add_child(sv)
+
+	var main_scene: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	var main_node: Main = main_scene.instantiate() as Main
+	sv.add_child(main_node)
+	await process_frame
+
+	# 1. Initial Galaxy mode + Hangar BGM looping
+	_check(main_node.mode == Main.Mode.GALAXY and main_node.galaxy_ui.visible,
+		"M4 main starts in GALAXY mode")
+	var bgm_hangar := main_node.bgm_player.stream
+	_check(bgm_hangar != null and bgm_hangar.resource_path == Main.BGM_HANGAR_PATH and bgm_hangar is AudioStreamMP3 and (bgm_hangar as AudioStreamMP3).loop,
+		"M4 Galaxy loads bgm_hangar.mp3 with loop == true")
+
+	# 2. Galaxy -> Hangar -> Buy & Place module -> Live stats & combo update
+	main_node.galaxy_ui.get_sector_button("SEC-01").pressed.emit()
+	main_node.galaxy_ui.get_hangar_button().pressed.emit()
+	await process_frame
+	_check(main_node.mode == Main.Mode.HANGAR and main_node.hangar_ui.visible and not main_node.galaxy_ui.visible,
+		"M4 transitions GALAXY -> HANGAR")
+	_check(main_node.bgm_player.stream != null and main_node.bgm_player.stream.resource_path == Main.BGM_HANGAR_PATH and (main_node.bgm_player.stream as AudioStreamMP3).loop,
+		"M4 Hangar preserves looping bgm_hangar.mp3")
+
+	var pre_credits: int = main_node.credits
+	var pre_dps: float = float(main_node.player_grid.stats["total_dps"])
+	main_node.hangar_ui.get_buy_button("heat_conduit").pressed.emit()
+	_check(main_node.credits == pre_credits - 35 and int(main_node.inventory.get("heat_conduit", 0)) == 1,
+		"M4 Hangar shop buys heat_conduit and deducts 35 credits")
+	_check(main_node.hangar_ui.selected_module_id == "heat_conduit",
+		"M4 Hangar auto-selects newly bought heat_conduit")
+
+	var placed_hc: bool = main_node.hangar_ui.try_place_at(Vector2i(4, 4))
+	_check(placed_hc and int(main_node.inventory.get("heat_conduit", 0)) == 0,
+		"M4 Hangar places heat_conduit adjacent to engine and decrements inventory")
+	_check(int(main_node.player_grid.stats["combo_heat_engine_count"]) == 1 and float(main_node.player_grid.stats["firing_thrust_bonus"]) > 0.0,
+		"M4 Hangar placement updates live Heat-Boost combo & firing_thrust_bonus")
+
+	main_node.hangar_ui.select_module("cannon")
+	var placed_can: bool = main_node.hangar_ui.try_place_at(Vector2i(4, 2))
+	_check(placed_can and float(main_node.player_grid.stats["total_dps"]) > pre_dps,
+		"M4 Hangar placing inventory cannon increases live total_dps")
+
+	# 3. Launch Combat -> BGM switches to bgm_combat.mp3 with loop == true
+	main_node.hangar_ui.get_launch_button().pressed.emit()
+	await process_frame
+	_check(main_node.mode == Main.Mode.COMBAT and main_node.combat_hud.visible and main_node.combat_world.active,
+		"M4 Hangar LAUNCH transitions into active COMBAT")
+	var bgm_combat := main_node.bgm_player.stream
+	_check(bgm_combat != null and bgm_combat.resource_path == Main.BGM_COMBAT_PATH and bgm_combat is AudioStreamMP3 and (bgm_combat as AudioStreamMP3).loop,
+		"M4 Combat loads bgm_combat.mp3 with loop == true")
+
+	# 4. Multi-touch simultaneous joystick (0), fire (1), tractor (2)
+	main_node.combat_world.set_physics_process(false)
+	main_node.combat_hud.set_touch_controls_enabled(true)
+	await process_frame
+
+	var joy_rect: Rect2 = main_node.combat_hud.get_virtual_joystick().get_global_rect()
+	var fire_rect: Rect2 = main_node.combat_hud.get_fire_pad().get_global_rect()
+	var tractor_rect: Rect2 = main_node.combat_hud.get_tractor_pad().get_global_rect()
+	var joy_center: Vector2 = joy_rect.position + joy_rect.size * 0.5
+	var fire_center: Vector2 = fire_rect.position + fire_rect.size * 0.5
+	var tractor_center: Vector2 = tractor_rect.position + tractor_rect.size * 0.5
+
+	var ev_j_down := InputEventScreenTouch.new()
+	ev_j_down.index = 0
+	ev_j_down.pressed = true
+	ev_j_down.position = joy_center
+	sv.push_input(ev_j_down)
+
+	var ev_j_drag := InputEventScreenDrag.new()
+	ev_j_drag.index = 0
+	ev_j_drag.position = joy_center + Vector2(36.0, -24.0)
+	sv.push_input(ev_j_drag)
+
+	var ev_f_down := InputEventScreenTouch.new()
+	ev_f_down.index = 1
+	ev_f_down.pressed = true
+	ev_f_down.position = fire_center
+	sv.push_input(ev_f_down)
+
+	var ev_t_down := InputEventScreenTouch.new()
+	ev_t_down.index = 2
+	ev_t_down.pressed = true
+	ev_t_down.position = tractor_center
+	sv.push_input(ev_t_down)
+
+	await process_frame
+	var ctrl: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(ctrl["touch_mode"] == true, "M4 CombatHUD control_state reports touch_mode == true")
+	_check(ctrl["move_vec"].x > 0.2 and ctrl["move_vec"].y < -0.1,
+		"M4 multi-touch index=0 joystick drag produces valid move_vec", str(ctrl["move_vec"]))
+	_check(ctrl["fire_held"] == true and ctrl["tractor_held"] == true,
+		"M4 multi-touch index=1 fire + index=2 tractor active simultaneously")
+
+	# Release only fire (index=1); joystick + tractor remain held
+	var ev_f_up := InputEventScreenTouch.new()
+	ev_f_up.index = 1
+	ev_f_up.pressed = false
+	ev_f_up.position = fire_center
+	sv.push_input(ev_f_up)
+	await process_frame
+	var ctrl2: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(not ctrl2["fire_held"] and ctrl2["tractor_held"] and ctrl2["move_vec"].length() > 0.3,
+		"M4 releasing index=1 fire preserves index=0 joystick and index=2 tractor")
+
+	for rel_idx in [0, 2]:
+		var ev_up := InputEventScreenTouch.new()
+		ev_up.index = rel_idx
+		ev_up.pressed = false
+		ev_up.position = joy_center if rel_idx == 0 else tractor_center
+		sv.push_input(ev_up)
+	await process_frame
+
+	# 5. Sector clear awards credits + modules into inventory & marks sector cleared
+	var pre_clear_credits: int = main_node.credits
+	var pre_armor: int = int(main_node.inventory.get("armor", 0))
+	var pre_cannon: int = int(main_node.inventory.get("cannon", 0))
+
+	for _wave in range(2):
+		for e in main_node.combat_world.get_enemy_ships().duplicate():
+			e.apply_core_damage(9999.0)
+		for _t in range(10):
+			main_node.combat_world.step_simulation(0.1)
+	for e in main_node.combat_world.get_enemy_ships().duplicate():
+		e.apply_core_damage(9999.0)
+	main_node.combat_world.step_simulation(0.05)
+
+	_check(bool(main_node.cleared_sectors.get("SEC-01", false)),
+		"M4 sector_cleared marks SEC-01 cleared")
+	_check(main_node.credits >= pre_clear_credits + 80,
+		"M4 sector_cleared awards reward credits", "before=%d after=%d" % [pre_clear_credits, main_node.credits])
+	_check(int(main_node.inventory.get("armor", 0)) >= pre_armor + 1 and int(main_node.inventory.get("cannon", 0)) >= pre_cannon + 1,
+		"M4 sector_cleared adds reward modules (armor, cannon) into inventory")
+	_check(main_node.combat_hud.get_result_overlay().visible,
+		"M4 CombatHUD displays result overlay on sector clear")
+
+	main_node.combat_world.clear_world()
+	await process_frame
+	sv.queue_free()
+	await process_frame

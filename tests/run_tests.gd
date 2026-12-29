@@ -5,12 +5,13 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
-	print("=== Event Horizon 2.5D M2 Headless Test Suite ===")
+	print("=== Event Horizon 2.5D M2 + M3 Headless Test Suite ===")
 	_test_polyomino_rotation_and_placement()
 	_test_removal_detach_slots_and_snapshot()
 	_test_living_grid_combos()
 	_test_gravity_math()
 	_test_game_data_and_mesh_builder()
+	await _run_m3_integration_tests()
 	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -389,3 +390,361 @@ func _test_game_data_and_mesh_builder() -> void:
 	_check(player_vis != null and player_vis.get_meta("is_player") == true and player_vis.get_child_count() == player_grid.modules.size(),
 		"ShipMeshBuilder builds valid player starter visual")
 	player_vis.free()
+
+
+func _make_combat_world() -> CombatWorld:
+	var scene: PackedScene = ResourceLoader.load("res://scenes/combat_world.tscn") as PackedScene
+	var world: CombatWorld = scene.instantiate() as CombatWorld
+	world.set_physics_process(false)
+	get_root().add_child(world)
+	return world
+
+
+func _run_m3_integration_tests() -> void:
+	print("--- M3 Integration Tests ---")
+	var world: CombatWorld = _make_combat_world()
+	_check(world != null, "combat_world.tscn instantiates CombatWorld")
+
+	_test_m3_inertia_and_heat_boost(world)
+	_test_m3_swept_hit_and_ltriomino(world)
+	_test_m3_breakable_parts_and_tractor(world)
+	_test_m3_live_anomaly_physics(world)
+	_test_m3_waves_boss_clear_and_defeat_revert(world)
+
+	world.clear_world()
+	await process_frame
+	world.queue_free()
+	await process_frame
+
+
+func _make_heat_boost_grid() -> ShipGrid:
+	var g := ShipGrid.new()
+	g.place_module("core", ShipGrid.CORE_POS, 0, false)
+	g.place_module("engine", Vector2i(3, 4), 0, true)
+	g.place_module("heat_conduit", Vector2i(4, 4), 0, true)
+	g.place_module("cannon", Vector2i(4, 3), 0, true)
+	return g
+
+
+func _test_m3_inertia_and_heat_boost(world: CombatWorld) -> void:
+	var g_no_fire: ShipGrid = _make_heat_boost_grid()
+	_check(g_no_fire.stats["firing_thrust_bonus"] > 0.0, "heat-boost player grid has firing_thrust_bonus > 0")
+	world.start_sector("SEC-01", g_no_fire)
+	var p_no: ShipActor = world.get_player_ship()
+	for _i in range(10):
+		world.set_player_input(Vector2(0.0, -1.0), p_no.position + Vector3(0.0, 0.0, -40.0), true, false, false, false)
+		world.step_simulation(0.05)
+	var speed_no_fire: float = p_no.vel.length()
+	_check(speed_no_fire > 0.5 and p_no.firing_heat_timer == 0.0,
+		"M3 non-firing thrust builds inertia without firing_heat_timer", "speed=%.3f" % speed_no_fire)
+
+	var g_fire: ShipGrid = _make_heat_boost_grid()
+	world.start_sector("SEC-01", g_fire)
+	var p_yes: ShipActor = world.get_player_ship()
+	for _i in range(10):
+		world.set_player_input(Vector2(0.0, -1.0), p_yes.position + Vector3(0.0, 0.0, -40.0), true, true, false, false)
+		world.step_simulation(0.05)
+	var speed_fire: float = p_yes.vel.length()
+	_check(p_yes.firing_heat_timer > 0.0, "M3 firing sets firing_heat_timer > 0", "timer=%.3f" % p_yes.firing_heat_timer)
+	_check(speed_fire > speed_no_fire + 0.5,
+		"M3 heat conduit boost yields measurably higher velocity when firing",
+		"no_fire=%.3f fire=%.3f" % [speed_no_fire, speed_fire])
+
+
+func _test_m3_swept_hit_and_ltriomino(world: CombatWorld) -> void:
+	# 1. High-speed laser (56+ m/s) does not tunnel through 1x1 armor in CombatWorld
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+
+	var target_grid := ShipGrid.new()
+	target_grid.place_module("core", ShipGrid.CORE_POS, 0, false)
+	var armor_uid: int = target_grid.place_module("armor", Vector2i(3, 2), 0, true) # local (0, 0, -1)
+	var dummy := ShipActor.new()
+	dummy.setup(target_grid, false, Vector3(0.0, 0.0, -10.0), false, "scout")
+	world.get_node("Ships").add_child(dummy)
+	world.get_enemy_ships().append(dummy)
+
+	var pre_armor_hp: float = float(dummy.grid.modules[armor_uid]["hp"])
+	# Swept segment at 56 m/s over dt=0.05 -> 2.8m step completely spanning z=-11 (armor center)
+	var swept: Dictionary = dummy.test_swept_hit(Vector3(0.0, 0.0, -12.4), Vector3(0.0, 0.0, -9.6))
+	_check(swept["hit"] and int(swept["uid"]) == armor_uid and swept["module_id"] == "armor",
+		"M3 swept hit detects 56+ m/s segment without tunneling 1x1 armor")
+
+	# Also fire a real 56 m/s laser projectile inside CombatWorld and step 0.05s (2.8m step)
+	var laser_cfg: Dictionary = {
+		"module_id": "laser",
+		"proj_speed": 56.0,
+		"dmg": 26.0,
+	}
+	world._on_ship_fired_projectile(world.get_player_ship(), laser_cfg, Vector3(0.0, 0.0, -12.4), Vector3(0.0, 0.0, 1.0))
+	world.step_simulation(0.05)
+	var post_armor_hp: float = float(dummy.grid.modules[armor_uid]["hp"])
+	_check(post_armor_hp < pre_armor_hp and world.get_projectiles().is_empty(),
+		"M3 CombatWorld steps 56 m/s laser without tunneling and consumes projectile",
+		"hp %.1f -> %.1f" % [pre_armor_hp, post_armor_hp])
+
+	# 2. L-triomino capacitor precision: hits (0,0),(1,0),(0,1), misses empty (1,1) corner
+	var cap_grid := ShipGrid.new()
+	cap_grid.place_module("core", ShipGrid.CORE_POS, 0, false)
+	var cap_uid: int = cap_grid.place_module("capacitor", Vector2i(4, 3), 0, true) # cells (4,3),(5,3),(4,4); empty corner (5,4) -> local (2,0,1)
+	var cap_ship := ShipActor.new()
+	cap_ship.setup(cap_grid, false, Vector3.ZERO, false, "scout")
+
+	var hit_empty_corner: Dictionary = cap_ship.test_swept_hit(Vector3(2.0, 0.0, 2.2), Vector3(2.0, 0.0, 0.6))
+	_check(not hit_empty_corner["hit"], "M3 L-triomino ignores empty (1,1) corner cell")
+	var hit_00: Dictionary = cap_ship.test_swept_hit(Vector3(1.0, 0.0, -0.8), Vector3(1.0, 0.0, 0.2))
+	var hit_10: Dictionary = cap_ship.test_swept_hit(Vector3(2.0, 0.0, -0.8), Vector3(2.0, 0.0, 0.2))
+	var hit_01: Dictionary = cap_ship.test_swept_hit(Vector3(1.0, 0.0, 2.2), Vector3(1.0, 0.0, 0.6))
+	_check(hit_00["hit"] and int(hit_00["uid"]) == cap_uid, "M3 L-triomino hits cell (0,0)")
+	_check(hit_10["hit"] and int(hit_10["uid"]) == cap_uid, "M3 L-triomino hits cell (1,0)")
+	_check(hit_01["hit"] and int(hit_01["uid"]) == cap_uid, "M3 L-triomino hits cell (0,1)")
+	cap_ship.free()
+
+
+func _test_m3_breakable_parts_and_tractor(world: CombatWorld) -> void:
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+
+	# Spawn boss_dreadnought: breaking heat_conduit (3,4) cascade-detaches both outer engines (3,5) and (4,5) -> 3 salvage pickups
+	var enemy: ShipActor = world.spawn_enemy("boss_dreadnought", Vector3(0.0, 0.0, -14.0), true)
+	var pre_mods: int = enemy.grid.modules.size()
+	var pre_dps: float = float(enemy.grid.stats["total_dps"])
+	var conduit_uid: int = -1
+	var cannon_uid: int = -1
+	for uid_key in enemy.grid.modules:
+		var m: Dictionary = enemy.grid.modules[uid_key]
+		if m["module_id"] == "heat_conduit":
+			conduit_uid = int(uid_key)
+		elif m["module_id"] == "cannon" and cannon_uid == -1:
+			cannon_uid = int(uid_key)
+
+	enemy.apply_hit(conduit_uid, 999.0)
+	_check(enemy.grid.modules.size() == pre_mods - 3,
+		"M3 breaking interior bridge module cascade-detaches 2 outer engines (3 modules total)",
+		"%d -> %d" % [pre_mods, enemy.grid.modules.size()])
+	_check(enemy.visual_root.get_child_count() == enemy.grid.modules.size(),
+		"M3 enemy visual_root rebuilt to match remaining modules")
+	_check(world.get_pickups().size() == 3,
+		"M3 CombatWorld spawns 3 SalvagePickups for bridge + cascade-detached modules",
+		"pickups=%d" % world.get_pickups().size())
+
+	enemy.apply_hit(cannon_uid, 999.0)
+	_check(float(enemy.grid.stats["total_dps"]) < pre_dps,
+		"M3 breaking enemy weapon lowers enemy DPS", "%.1f -> %.1f" % [pre_dps, float(enemy.grid.stats["total_dps"])])
+
+	# Clear spawned pickups for deterministic tractor cone vs touch tests
+	for pk in world.get_pickups():
+		pk.queue_free()
+	world.get_pickups().clear()
+
+	var player: ShipActor = world.get_player_ship()
+	var pre_p_mods: int = player.grid.modules.size()
+	var pre_p_hp: float = float(player.grid.stats["total_max_hp"])
+	var attached_ids: Array[String] = []
+	var attach_cb := func(mid: String) -> void:
+		attached_ids.append(mid)
+	world.salvage_attached.connect(attach_cb)
+
+	# Desktop cone test: front pickup inside cone, side pickup outside cone (90 deg)
+	var front_pk := world.spawn_salvage("armor", player.position + Vector3(0.0, 0.0, -7.0), Vector3.ZERO)
+	var side_pk := world.spawn_salvage("armor", player.position + Vector3(8.0, 0.0, 0.0), Vector3.ZERO)
+	world.set_player_input(Vector2.ZERO, player.position + Vector3(0.0, 0.0, -20.0), true, false, true, false)
+	_check(player.is_pickup_in_tractor_zone(front_pk.position, world.get_pickups()),
+		"M3 desktop tractor cone accepts pickup in front cone")
+	_check(not player.is_pickup_in_tractor_zone(side_pk.position, world.get_pickups()),
+		"M3 desktop tractor cone rejects pickup outside cone")
+
+	for _i in range(40):
+		world.set_player_input(Vector2.ZERO, player.position + Vector3(0.0, 0.0, -20.0), true, false, true, false)
+		world.step_simulation(0.05)
+		if attached_ids.size() >= 1:
+			break
+
+	_check(attached_ids.size() == 1 and attached_ids[0] == "armor",
+		"M3 desktop tractor pulls front salvage within 2.4m and hot-attaches")
+	_check(player.grid.modules.size() == pre_p_mods + 1,
+		"M3 hot-attach increases player.grid.modules count")
+	_check(float(player.grid.stats["total_max_hp"]) > pre_p_hp,
+		"M3 hot-attach updates player.grid.stats total_max_hp")
+	_check(player.visual_root.get_child_count() == player.grid.modules.size(),
+		"M3 hot-attach immediately rebuilds ShipMeshBuilder visual children")
+
+	# Touch mode 360 test: side pickup now inside 360 tractor zone and hot-attaches
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	_check(player.is_pickup_in_tractor_zone(side_pk.position, world.get_pickups()),
+		"M3 touch_mode tractor accepts 360-degree pickup within tractor_range")
+	for _i in range(40):
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+		world.step_simulation(0.05)
+		if attached_ids.size() >= 2:
+			break
+	_check(attached_ids.size() == 2 and player.grid.modules.size() == pre_p_mods + 2,
+		"M3 touch_mode 360 tractor pulls and hot-attaches side salvage")
+	world.salvage_attached.disconnect(attach_cb)
+
+	# Full-grid salvage converts to +15 credits
+	while true:
+		var slot: Dictionary = player.grid.find_first_valid_slot("armor")
+		if not bool(slot.get("ok", false)):
+			break
+		player.grid.place_module("armor", slot["origin"], int(slot["rotation"]), true)
+	player.rebuild_visual()
+	var full_mods: int = player.grid.modules.size()
+
+	var credits_got: Array[int] = []
+	var cred_cb := func(amt: int) -> void:
+		credits_got.append(amt)
+	world.credits_earned.connect(cred_cb)
+	world.spawn_salvage("armor", player.position + Vector3(0.0, 0.0, -1.5), Vector3.ZERO)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	world.step_simulation(0.05)
+	world.credits_earned.disconnect(cred_cb)
+	_check(credits_got.has(CombatWorld.FULL_GRID_SALVAGE_CREDITS) and player.grid.modules.size() == full_mods,
+		"M3 full-grid salvage converts to +15 credits without modifying grid", str(credits_got))
+
+
+func _test_m3_live_anomaly_physics(world: CombatWorld) -> void:
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	# Spawn a distant passive scout so sector doesn't complete while testing anomaly
+	var anchor := world.spawn_enemy("scout", Vector3(-60.0, 0.0, -60.0), false)
+	anchor.set_control_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	var anomaly: PickupAnomaly.GravityAnomaly = world.spawn_anomaly(Vector3(0.0, 0.0, -20.0))
+
+	# 1. Projectile bending in CombatWorld
+	world._on_ship_fired_projectile(world.get_player_ship(), {"module_id": "cannon", "proj_speed": 30.0, "dmg": 18.0},
+		Vector3(8.0, 0.0, -30.0), Vector3(0.0, 0.0, 1.0))
+	for _i in range(20):
+		world.step_simulation(0.02)
+	var bent_ok: bool = false
+	var bent_vx: float = 0.0
+	if not world.get_projectiles().is_empty():
+		var p: Dictionary = world.get_projectiles()[0]
+		bent_vx = float(p["vel"].x)
+		bent_ok = bent_vx < -0.5 and float(p["pos"].x) < 8.0
+	_check(bent_ok, "M3 live GravityAnomaly bends projectile toward center", "vel.x=%.3f" % bent_vx)
+
+	# 2. Ship time dilation + slingshot speed gain in CombatWorld
+	var player: ShipActor = world.get_player_ship()
+	player.position = Vector3(6.0, 0.0, -37.0)
+	player.vel = Vector3(0.0, 0.0, 20.0)
+	var entry_speed: float = player.vel.length()
+	var peak_speed: float = entry_speed
+	var min_dilation: float = 1.0
+	var entered_inner: bool = false
+	var exited: bool = false
+	var ticks: int = 0
+	for _i in range(400):
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.02)
+		ticks += 1
+		min_dilation = minf(min_dilation, player.last_dilation)
+		peak_speed = maxf(peak_speed, player.vel.length())
+		var d: float = GravityMath.dist_xz(player.position, anomaly.center)
+		if d < anomaly.outer_radius * 0.85:
+			entered_inner = true
+		if entered_inner and d >= anomaly.outer_radius:
+			exited = true
+			break
+	var exit_speed: float = player.vel.length()
+
+	# Compare against identical coast without anomaly
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	player.position = Vector3(6.0, 0.0, -37.0)
+	player.vel = Vector3(0.0, 0.0, 20.0)
+	for _i in range(ticks):
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.02)
+	var no_anomaly_speed: float = player.vel.length()
+
+	_check(min_dilation < 0.85, "M3 ship inside GravityAnomaly experiences time dilation (dt_local < dt)",
+		"min_dilation=%.3f" % min_dilation)
+	_check(entered_inner and exited and peak_speed > entry_speed and exit_speed > no_anomaly_speed,
+		"M3 live GravityAnomaly slingshot yields peak > entry and exit > no-anomaly baseline",
+		"entered=%s exited=%s ticks=%d entry=%.3f peak=%.3f exit=%.3f no_anom=%.3f" % [
+			str(entered_inner), str(exited), ticks, entry_speed, peak_speed, exit_speed, no_anomaly_speed
+		])
+
+
+func _test_m3_waves_boss_clear_and_defeat_revert(world: CombatWorld) -> void:
+	# 1. Waves -> Multi-Part Boss -> Sector Clear (hot-attached module persists)
+	var player_grid: ShipGrid = GameData.create_player_starter_grid()
+	var pre_count: int = player_grid.modules.size()
+	world.start_sector("SEC-01", player_grid)
+
+	var wave_log: Array[Dictionary] = []
+	var clear_log: Array[Dictionary] = []
+	var wave_cb := func(cur: int, tot: int, is_b: bool) -> void:
+		wave_log.append({"wave": cur, "total": tot, "boss": is_b})
+	var clear_cb := func(sid: String, cred: int, mods: Array) -> void:
+		clear_log.append({"id": sid, "credits": cred, "modules": mods})
+	world.wave_changed.connect(wave_cb)
+	world.sector_cleared.connect(clear_cb)
+
+	# Hot-attach a module mid-combat
+	world.spawn_salvage("armor", world.get_player_ship().position + Vector3(0.0, 0.0, -1.2), Vector3.ZERO)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	world.step_simulation(0.05)
+	_check(player_grid.modules.size() == pre_count + 1, "M3 hot-attached module before wave clear")
+
+	# Clear Wave 1 -> wait WAVE_SPAWN_DELAY -> Wave 2 -> clear Wave 2 -> Boss Wave
+	for _wave_idx in range(2):
+		for e in world.get_enemy_ships().duplicate():
+			e.apply_core_damage(9999.0)
+		for _t in range(10):
+			world.step_simulation(0.1)
+
+	var boss: ShipActor = world.get_boss_ship()
+	_check(boss != null and boss.is_boss and boss.grid.modules.size() > 3,
+		"M3 final wave spawns Multi-Part Boss", "boss_mods=%d" % (boss.grid.modules.size() if boss != null else 0))
+
+	for e in world.get_enemy_ships().duplicate():
+		e.apply_core_damage(9999.0)
+	world.step_simulation(0.05)
+
+	world.wave_changed.disconnect(wave_cb)
+	world.sector_cleared.disconnect(clear_cb)
+
+	_check(wave_log.size() == 2 and bool(wave_log[1]["boss"]),
+		"M3 wave_changed progressed through wave 2 and final boss wave", str(wave_log))
+	_check(clear_log.size() == 1 and clear_log[0]["id"] == "SEC-01" and int(clear_log[0]["credits"]) == 80,
+		"M3 sector_cleared emitted with expected sector and reward credits", str(clear_log))
+	_check(player_grid.modules.size() == pre_count + 1,
+		"M3 mid-combat hot-attached module persists in player_grid after sector_cleared")
+
+	# 2. Player Defeat -> player_defeated emitted & hot-attached module reverted to pre-combat snapshot
+	var revert_grid: ShipGrid = GameData.create_player_starter_grid()
+	var snap_count: int = revert_grid.modules.size()
+	world.start_sector("SEC-01", revert_grid)
+
+	var defeated_sectors: Array[String] = []
+	var def_cb := func(sid: String) -> void:
+		defeated_sectors.append(sid)
+	world.player_defeated.connect(def_cb)
+
+	world.spawn_salvage("heat_conduit", world.get_player_ship().position + Vector3(0.0, 0.0, -1.2), Vector3.ZERO)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	world.step_simulation(0.05)
+	_check(revert_grid.modules.size() == snap_count + 1,
+		"M3 mid-combat hot-attach modifies grid prior to defeat")
+
+	world.get_player_ship().apply_core_damage(9999.0)
+	world.player_defeated.disconnect(def_cb)
+
+	_check(defeated_sectors == ["SEC-01"] and world.get_player_ship().destroyed,
+		"M3 player_defeated emitted on core HP <= 0", str(defeated_sectors))
+	_check(revert_grid.modules.size() == snap_count,
+		"M3 player defeat reverts mid-combat hot-attached module to pre-combat snapshot",
+		"expected %d, got %d" % [snap_count, revert_grid.modules.size()])

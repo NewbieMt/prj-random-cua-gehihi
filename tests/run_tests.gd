@@ -5,7 +5,7 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
-	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4) ===")
+	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4 + Exp1) ===")
 	_test_polyomino_rotation_and_placement()
 	_test_removal_detach_slots_and_snapshot()
 	_test_living_grid_combos()
@@ -14,7 +14,8 @@ func _initialize() -> void:
 	await _run_m3_integration_tests()
 	await _run_m4_e2e_tests()
 	await _run_gate2_regression_tests()
-	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
+	await _run_exp1_acceptance_tests()
+	print("=== Summary: %d passed, 0 failed ===" % _passed if _failed == 0 else "=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
 
@@ -1119,6 +1120,354 @@ func _run_gate2_regression_tests() -> void:
 			str(sim_state["cleared"]), str(sim_state["defeated"]), sim_time, world.current_wave, world.total_waves,
 			world.get_enemy_ships().size(), p_weps, rem_p.get_core_hp() if rem_p != null else 0.0
 		])
+
+	world.clear_world()
+	await process_frame
+	world.queue_free()
+	await process_frame
+
+
+func _run_exp1_acceptance_tests() -> void:
+	print("--- Expansion Wave 1 Acceptance Tests ---")
+	_test_exp1_hulls_and_mesh()
+	_test_exp1_modules_and_flux_combos()
+	await _test_exp1_hangar_hull_switching_and_hud_boss_bgm()
+	await _test_exp1_combat_mechanics()
+
+
+func _test_exp1_hulls_and_mesh() -> void:
+	var expected_hulls: Dictionary = {
+		"viper": {"core_hp": 160.0, "shield_bonus": 0.0, "count": 25, "model": "res://assets/models/mod_core.glb"},
+		"bastion": {"core_hp": 210.0, "shield_bonus": 25.0, "count": 30, "model": "res://assets/models/hull_bastion.glb"},
+		"spectre": {"core_hp": 150.0, "shield_bonus": 10.0, "count": 31, "model": "res://assets/models/hull_spectre.glb"},
+		"titan": {"core_hp": 260.0, "shield_bonus": 40.0, "count": 49, "model": "res://assets/models/hull_titan.glb"},
+	}
+	_check(GameData.get_hull_ids() == ["viper", "bastion", "spectre", "titan"],
+		"Exp1 HULL_ORDER contains all 4 hulls")
+
+	for hid in expected_hulls:
+		var exp: Dictionary = expected_hulls[hid]
+		var hdef: Dictionary = GameData.get_hull(hid)
+		_check(not hdef.is_empty() and String(hdef["model"]) == String(exp["model"]),
+			"Exp1 hull '%s' defines expected model %s" % [hid, exp["model"]])
+
+		var hg: ShipGrid = GameData.create_hull_grid(hid)
+		_check(hg.hull_id == hid, "Exp1 create_hull_grid sets hull_id='%s'" % hid)
+		var core_uid: int = hg.get_core_uid()
+		_check_near(float(hg.modules[core_uid]["max_hp"]), float(exp["core_hp"]), 1e-4,
+			"Exp1 hull '%s' core_hp == %.1f" % [hid, exp["core_hp"]])
+		_check_near(float(hg.stats["shield_max"]), float(exp["shield_bonus"]), 1e-4,
+			"Exp1 hull '%s' shield_bonus == %.1f" % [hid, exp["shield_bonus"]])
+
+		var unlocked_cnt: int = 0
+		for x in range(ShipGrid.GRID_SIZE):
+			for y in range(ShipGrid.GRID_SIZE):
+				if hg.is_cell_unlocked(Vector2i(x, y)):
+					unlocked_cnt += 1
+		_check(unlocked_cnt == int(exp["count"]),
+			"Exp1 hull '%s' unlocked cell count == %d" % [hid, exp["count"]], "got %d" % unlocked_cnt)
+
+		var vis: Node3D = ShipMeshBuilder.build_ship_visual(hg, true)
+		var core_mod: Node = vis.get_node_or_null("Mod_%d_core" % core_uid)
+		var loaded_model_ok: bool = false
+		if core_mod != null:
+			for c in core_mod.get_children():
+				if c.scene_file_path == String(exp["model"]):
+					loaded_model_ok = true
+					break
+		_check(loaded_model_ok, "Exp1 ShipMeshBuilder loads distinct GLB '%s' for hull '%s'" % [exp["model"], hid])
+		vis.free()
+
+	var g_bas := GameData.create_hull_grid("bastion")
+	_check(g_bas.is_cell_unlocked(Vector2i(3, 0)) and not g_bas.is_cell_unlocked(Vector2i(0, 2)),
+		"Exp1 bastion unlocks top nose (3,0) and keeps (0,2) locked")
+	var g_spec := GameData.create_hull_grid("spectre")
+	_check(g_spec.is_cell_unlocked(Vector2i(0, 2)) and not g_spec.is_cell_unlocked(Vector2i(3, 0)),
+		"Exp1 spectre unlocks wing (0,2) and keeps (3,0) locked")
+
+
+func _test_exp1_modules_and_flux_combos() -> void:
+	# 1. 1x3 railgun rotation 0..3 & placement
+	var rail_def: Dictionary = GameData.get_module("railgun")
+	var rail_base: Array = rail_def["cells"]
+	var rail_exp: Array = [
+		[Vector2i(0, 0), Vector2i(0, -1), Vector2i(0, -2)],
+		[Vector2i(0, 0), Vector2i(1, 0), Vector2i(2, 0)],
+		[Vector2i(0, 0), Vector2i(0, 1), Vector2i(0, 2)],
+		[Vector2i(0, 0), Vector2i(-1, 0), Vector2i(-2, 0)],
+	]
+	for r in range(4):
+		_check(ShipGrid.rotate_cells(rail_base, r) == rail_exp[r],
+			"Exp1 1x3 railgun rotate_cells rot=%d" % r)
+
+	var g_mods := ShipGrid.new()
+	g_mods.place_module("core", ShipGrid.CORE_POS, 0, false)
+	var r_uid: int = g_mods.place_module("railgun", Vector2i(4, 3), 0, true) # (4,3),(4,2),(4,1)
+	var p_uid: int = g_mods.place_module("plasma_mortar", Vector2i(2, 3), 0, true) # (2,3),(2,2)
+	var s_uid: int = g_mods.place_module("shield_gen", Vector2i(3, 4), 0, true) # (3,4),(4,4)
+	var f_uid: int = g_mods.place_module("flux_coil", Vector2i(5, 4), 0, true) # (5,4)
+	_check(r_uid > 0 and p_uid > 0 and s_uid > 0 and f_uid > 0,
+		"Exp1 places railgun, plasma_mortar, shield_gen, flux_coil")
+	_check_near(float(g_mods.stats["shield_max"]), 96.0, 1e-4,
+		"Exp1 flux_coil + shield_gen gives +20% shield_max (96.0)")
+
+	# 2. Flux Shield Relay: standalone (+20%), without reactor, and with reactor (+40% max, +50% regen)
+	var g_sh_base := ShipGrid.new()
+	g_sh_base.place_module("core", ShipGrid.CORE_POS, 0, false)
+	g_sh_base.place_module("shield_gen", Vector2i(4, 3), 0, true) # (4,3),(5,3)
+	_check_near(float(g_sh_base.stats["shield_max"]), 80.0, 1e-4, "Exp1 shield_gen alone shield_max == 80.0")
+	_check_near(float(g_sh_base.stats["shield_regen"]), 8.0, 1e-4, "Exp1 shield_gen alone shield_regen == 8.0")
+	_check(int(g_sh_base.stats["combo_flux_shield_count"]) == 0, "Exp1 shield_gen alone combo_flux_shield_count == 0")
+
+	g_sh_base.place_module("flux_coil", Vector2i(4, 4), 0, true) # touches shield_gen (4,3)
+	_check_near(float(g_sh_base.stats["shield_max"]), 96.0, 1e-4, "Exp1 flux_coil + shield_gen gives +20% shield_max (96.0)")
+	_check_near(float(g_sh_base.stats["shield_regen"]), 9.6, 1e-4, "Exp1 flux_coil + shield_gen gives +20% shield_regen (9.6)")
+	_check(int(g_sh_base.stats["combo_flux_shield_count"]) == 1, "Exp1 combo_flux_shield_count == 1")
+	var links_no_rea: Array[Dictionary] = g_sh_base.get_active_combo_links()
+	var has_fs_unboosted: bool = false
+	for lk in links_no_rea:
+		if String(lk["type"]) == "FLUX_SHIELD" and not bool(lk["boosted"]):
+			has_fs_unboosted = true
+	_check(has_fs_unboosted, "Exp1 get_active_combo_links records unboosted FLUX_SHIELD")
+
+	g_sh_base.place_module("reactor", Vector2i(2, 4), 0, true) # (2,4),(3,4),(2,5),(3,5) -> (3,4) touches flux_coil (4,4)
+	_check_near(float(g_sh_base.stats["shield_max"]), 112.0, 1e-4, "Exp1 flux_coil+reactor+shield_gen gives +40% shield_max (112.0)")
+	_check_near(float(g_sh_base.stats["shield_regen"]), 12.0, 1e-4, "Exp1 flux_coil+reactor+shield_gen gives +50% shield_regen (12.0)")
+	var links_rea: Array[Dictionary] = g_sh_base.get_active_combo_links()
+	var has_fs_boosted: bool = false
+	for lk in links_rea:
+		if String(lk["type"]) == "FLUX_SHIELD" and bool(lk["boosted"]):
+			has_fs_boosted = true
+	_check(has_fs_boosted, "Exp1 get_active_combo_links records reactor-boosted FLUX_SHIELD")
+
+	# 3. Flux Weapon Siphon: flux_coil + weapon -> -20% energy_cost & siphon_on_hit == true
+	var g_sip := ShipGrid.new()
+	g_sip.place_module("core", ShipGrid.CORE_POS, 0, false)
+	g_sip.place_module("cannon", Vector2i(3, 2), 0, true)
+	var w_pre: Dictionary = g_sip.stats["weapon_configs"][0]
+	_check_near(float(w_pre["energy_cost"]), 2.5, 1e-4, "Exp1 isolated cannon energy_cost == 2.5")
+	_check(not bool(w_pre["siphon_on_hit"]) and int(g_sip.stats["combo_flux_siphon_count"]) == 0,
+		"Exp1 isolated cannon has siphon_on_hit == false")
+
+	g_sip.place_module("flux_coil", Vector2i(4, 2), 0, true)
+	var w_post: Dictionary = g_sip.stats["weapon_configs"][0]
+	_check_near(float(w_post["energy_cost"]), 2.0, 1e-4, "Exp1 flux_coil reduces weapon energy_cost by 20% (2.0)")
+	_check(bool(w_post["siphon_on_hit"]) and int(g_sip.stats["combo_flux_siphon_count"]) == 1,
+		"Exp1 flux_coil enables siphon_on_hit and combo_flux_siphon_count == 1")
+	var has_sip_link: bool = false
+	for lk in g_sip.get_active_combo_links():
+		if String(lk["type"]) == "FLUX_SIPHON" and bool(lk["boosted"]):
+			has_sip_link = true
+	_check(has_sip_link, "Exp1 get_active_combo_links records FLUX_SIPHON")
+
+
+func _test_exp1_hangar_hull_switching_and_hud_boss_bgm() -> void:
+	var sv := SubViewport.new()
+	sv.size = Vector2i(1280, 720)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	get_root().add_child(sv)
+
+	var main_scene: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	var main_node: Main = main_scene.instantiate() as Main
+	sv.add_child(main_node)
+	await process_frame
+
+	main_node.credits = 300
+	main_node.enter_hangar()
+	await process_frame
+
+	var pre_armor: int = int(main_node.inventory.get("armor", 0))
+	var pre_cannon: int = int(main_node.inventory.get("cannon", 0))
+	var pre_engine: int = int(main_node.inventory.get("engine", 0))
+
+	# Buy & switch to bastion (cost 150)
+	main_node.hangar_ui.get_hull_button("bastion").pressed.emit()
+	_check(main_node.credits == 150 and main_node.owned_hulls.has("bastion") and main_node.player_grid.hull_id == "bastion",
+		"Exp1 Hangar hull purchase deducts 150 CR, owns & equips bastion")
+	_check(main_node.player_grid.modules.size() == 1,
+		"Exp1 new hull grid starts with core only")
+	_check(
+		int(main_node.inventory.get("armor", 0)) == pre_armor + 2
+		and int(main_node.inventory.get("cannon", 0)) == pre_cannon + 1
+		and int(main_node.inventory.get("engine", 0)) == pre_engine + 1,
+		"Exp1 switching hull returns mounted non-core modules to inventory")
+
+	# Free switch back to viper and back to bastion
+	main_node.hangar_ui.get_hull_button("viper").pressed.emit()
+	_check(main_node.credits == 150 and main_node.player_grid.hull_id == "viper",
+		"Exp1 switching back to owned viper is free")
+	main_node.hangar_ui.get_hull_button("bastion").pressed.emit()
+	_check(main_node.credits == 150 and main_node.player_grid.hull_id == "bastion",
+		"Exp1 switching back to previously bought bastion is free")
+
+	# Equip shield_gen on bastion & launch combat -> verify CombatHUD SH readout + Boss BGM switch
+	main_node.inventory["shield_gen"] = 1
+	main_node.hangar_ui.set_state(main_node.player_grid, main_node.inventory, main_node.credits, main_node.selected_sector_id, main_node.outer_ring_unlocked, main_node.owned_hulls)
+	main_node.hangar_ui.select_module("shield_gen")
+	main_node.hangar_ui.try_place_at(Vector2i(3, 4))
+	main_node.hangar_ui.get_launch_button().pressed.emit()
+	await process_frame
+
+	var hud_shield_lbl: Label = main_node.combat_hud._shield_label
+	_check(hud_shield_lbl.visible and hud_shield_lbl.text == "SH 105/105",
+		"Exp1 CombatHUD displays SH 105/105 for bastion + shield_gen", hud_shield_lbl.text)
+
+	main_node.combat_world.player_ship.apply_core_damage(105.0)
+	main_node._update_combat_hud_now()
+	_check(hud_shield_lbl.text == "SH 0/105",
+		"Exp1 CombatHUD updates SH 0/105 when shield breaks", hud_shield_lbl.text)
+
+	# Boss BGM switch when boss wave fires
+	_check(main_node.bgm_player.stream != null and main_node.bgm_player.stream.resource_path == Main.BGM_COMBAT_PATH,
+		"Exp1 standard wave plays bgm_combat.mp3")
+	main_node._on_combat_wave_changed(3, 3, true)
+	var boss_bgm := main_node.bgm_player.stream
+	_check(boss_bgm != null and boss_bgm.resource_path == Main.BGM_BOSS_PATH and boss_bgm is AudioStreamMP3 and (boss_bgm as AudioStreamMP3).loop,
+		"Exp1 boss wave switches BgmPlayer to bgm_boss.mp3 with loop == true")
+
+	main_node.combat_world.clear_world()
+	await process_frame
+	sv.queue_free()
+	await process_frame
+
+
+func _test_exp1_combat_mechanics() -> void:
+	var world: CombatWorld = _make_combat_world()
+
+	# 1. Shield absorption, overflow, 1.5s regen delay, and ShieldBubble visibility
+	var sh_grid := GameData.create_hull_grid("bastion") # core_hp=210, shield_bonus=25
+	sh_grid.place_module("shield_gen", Vector2i(3, 4), 0, true) # +80 max, +8/s regen -> 105 max
+	world.start_sector("SEC-01", sh_grid)
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	var anchor := world.spawn_enemy("scout", Vector3(-50.0, 0.0, -50.0), false)
+	anchor.set_control_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	var p: ShipActor = world.get_player_ship()
+	var bubble: Node3D = p.get_node_or_null("ShieldBubble") as Node3D
+	_check(bubble != null and bubble.visible and absf(p.get_shield_hp() - 105.0) < 0.01,
+		"Exp1 ShieldBubble visible at full shield (105.0)")
+
+	p.apply_core_damage(60.0)
+	_check_near(p.get_shield_hp(), 45.0, 1e-3, "Exp1 shield absorbs 60.0 damage (105 -> 45)")
+	_check_near(p.get_core_hp(), 210.0, 1e-3, "Exp1 core_hp unharmed while shield absorbs")
+
+	for _t in range(16): # 0.8s < 1.5s delay
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.05)
+	_check_near(p.get_shield_hp(), 45.0, 1e-3, "Exp1 shield does NOT regen before 1.5s delay")
+
+	for _t in range(20): # +1.0s -> past 1.5s delay
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.05)
+	_check(p.get_shield_hp() > 45.0, "Exp1 shield regenerates after 1.5s delay", "sh=%.2f" % p.get_shield_hp())
+
+	var pre_break_sh: float = p.get_shield_hp()
+	var overflow_dmg: float = pre_break_sh + 25.0
+	p.apply_core_damage(overflow_dmg)
+	_check_near(p.get_shield_hp(), 0.0, 1e-3, "Exp1 shield drops to 0.0 on break")
+	_check(not bubble.visible, "Exp1 ShieldBubble hides when shield_hp == 0")
+	_check_near(p.get_core_hp(), 210.0 - 25.0, 0.05, "Exp1 shield break passes exact overflow damage to core")
+
+	# 2. Railgun (88 m/s, pierce_count=2) hits 2 distinct modules and stops before 3rd (and no double-hit)
+	var line_grid := ShipGrid.new()
+	line_grid.place_module("core", ShipGrid.CORE_POS, 0, false) # (3,3) -> z=-10
+	var arm1_uid: int = line_grid.place_module("armor", Vector2i(3, 2), 0, true) # z=-11
+	var arm2_uid: int = line_grid.place_module("armor", Vector2i(3, 1), 0, true) # z=-12
+	var target_line := ShipActor.new()
+	target_line.setup(line_grid, false, Vector3(0.0, 0.0, -10.0), false, "scout")
+	world.get_node("Ships").add_child(target_line)
+	world.get_enemy_ships().append(target_line)
+
+	world._on_ship_fired_projectile(p, {
+		"module_id": "railgun",
+		"dmg": 44.0,
+		"proj_speed": 88.0,
+		"pierce_count": 2,
+		"splash_radius": 0.0,
+		"siphon_on_hit": false,
+	}, Vector3(0.0, 0.0, -14.0), Vector3(0.0, 0.0, 1.0))
+	world.step_simulation(0.05) # 4.4m step spanning z=-14..-9.6 (covers arm2, arm1, core)
+	_check_near(float(line_grid.modules[arm2_uid]["hp"]), 95.0 - 44.0, 0.05,
+		"Exp1 railgun damages 1st pierced module (arm2)")
+	_check_near(float(line_grid.modules[arm1_uid]["hp"]), 95.0 - 44.0, 0.05,
+		"Exp1 railgun pierces and damages 2nd module (arm1)")
+	_check_near(target_line.get_core_hp(), 160.0, 0.05,
+		"Exp1 railgun stops after 2 hits without hitting 3rd module (core)")
+	_check(world.get_projectiles().is_empty(), "Exp1 railgun projectile freed after exhausting pierce_count=2")
+
+	# Multi-tick crossing of single module must not double-hit same module
+	var single_grid := ShipGrid.new()
+	var s_core_uid: int = single_grid.place_module("core", ShipGrid.CORE_POS, 0, false)
+	var target_single := ShipActor.new()
+	target_single.setup(single_grid, false, Vector3(20.0, 0.0, -10.0), false, "scout")
+	world.get_node("Ships").add_child(target_single)
+	world.get_enemy_ships().append(target_single)
+	world._on_ship_fired_projectile(p, {
+		"module_id": "railgun",
+		"dmg": 44.0,
+		"proj_speed": 20.0,
+		"pierce_count": 2,
+		"splash_radius": 0.0,
+		"siphon_on_hit": false,
+	}, Vector3(20.0, 0.0, -10.8), Vector3(0.0, 0.0, 1.0))
+	world.step_simulation(0.02)
+	world.step_simulation(0.02)
+	_check_near(target_single.get_core_hp(), 160.0 - 44.0, 0.05,
+		"Exp1 piercing projectile does NOT double-hit same module across multiple ticks")
+
+	# 3. Plasma Mortar (splash_radius=4.2) deals 0.60x AoE splash to neighboring modules
+	var splash_grid := ShipGrid.new()
+	var sp_core_uid: int = splash_grid.place_module("core", ShipGrid.CORE_POS, 0, false)
+	var sp_front_uid: int = splash_grid.place_module("armor", Vector2i(3, 2), 0, true)
+	var sp_side_uid: int = splash_grid.place_module("armor", Vector2i(2, 3), 0, true)
+	var target_splash := ShipActor.new()
+	target_splash.setup(splash_grid, false, Vector3(-20.0, 0.0, -10.0), false, "scout")
+	world.get_node("Ships").add_child(target_splash)
+	world.get_enemy_ships().append(target_splash)
+
+	world._on_ship_fired_projectile(p, {
+		"module_id": "plasma_mortar",
+		"dmg": 34.0,
+		"proj_speed": 30.0,
+		"pierce_count": 1,
+		"splash_radius": 4.2,
+		"siphon_on_hit": false,
+	}, Vector3(-20.0, 0.0, -12.0), Vector3(0.0, 0.0, 1.0))
+	world.step_simulation(0.05) # hits sp_front at z=-11
+	_check_near(float(splash_grid.modules[sp_front_uid]["hp"]), 95.0 - 34.0, 0.05,
+		"Exp1 plasma_mortar deals 1.0x direct dmg to primary module")
+	_check_near(target_splash.get_core_hp(), 160.0 - 34.0 * 0.60, 0.05,
+		"Exp1 plasma_mortar deals 0.60x AoE splash dmg to neighboring core")
+	_check_near(float(splash_grid.modules[sp_side_uid]["hp"]), 95.0 - 34.0 * 0.60, 0.05,
+		"Exp1 plasma_mortar deals 0.60x AoE splash dmg to neighboring side armor")
+
+	# 4. Flux Weapon Siphon restores +1.5 energy on hit
+	var sip_grid := ShipGrid.new()
+	sip_grid.place_module("core", ShipGrid.CORE_POS, 0, false)
+	sip_grid.place_module("cannon", Vector2i(3, 2), 0, true)
+	sip_grid.place_module("flux_coil", Vector2i(4, 2), 0, true)
+	world.start_sector("SEC-01", sip_grid)
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+
+	var sip_target := world.spawn_enemy("scout", Vector3(0.0, 0.0, -5.0), false)
+	var p_sip: ShipActor = world.get_player_ship()
+	p_sip.energy = 10.0
+	var e_before: float = p_sip.energy
+	world._on_ship_fired_projectile(p_sip, p_sip.grid.stats["weapon_configs"][0], Vector3(0.0, 0.0, -5.5), Vector3(0.0, 0.0, 1.0))
+	world.step_simulation(0.02) # regen=10*0.02=0.20, siphon=+1.5 -> +1.70 total
+	_check(p_sip.energy >= e_before + 1.4 and sip_target.get_core_hp() < 70.0,
+		"Exp1 flux_coil siphon_on_hit restores +1.5 energy on hit",
+		"energy %.2f -> %.2f" % [e_before, p_sip.energy])
 
 	world.clear_world()
 	await process_frame

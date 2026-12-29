@@ -14,6 +14,7 @@ var touch_controls_enabled: bool = false
 
 var _top_bar: PanelContainer = null
 var _hp_label: Label = null
+var _shield_label: Label = null
 var _energy_label: Label = null
 var _credits_label: Label = null
 var _combos_label: Label = null
@@ -172,10 +173,12 @@ func _build_ui() -> void:
 	add_child(_top_bar)
 
 	var bar_hbox := HBoxContainer.new()
-	bar_hbox.add_theme_constant_override("separation", 12)
+	bar_hbox.add_theme_constant_override("separation", 10)
 	_top_bar.add_child(bar_hbox)
 
 	_hp_label = _make_bar_label(bar_hbox, "HP 120/120", Color(0.40, 0.95, 0.62))
+	_shield_label = _make_bar_label(bar_hbox, "SH 0/0", Color(0.32, 0.78, 1.0))
+	_shield_label.visible = false
 	_energy_label = _make_bar_label(bar_hbox, "EN 40/40", Color(0.35, 0.88, 1.0))
 	_credits_label = _make_bar_label(bar_hbox, "CR 100", Color(1.0, 0.85, 0.35))
 	_combos_label = _make_bar_label(bar_hbox, "CMB 0/0/0", Color(0.85, 0.72, 1.0))
@@ -502,7 +505,7 @@ func get_control_state(ship_pos: Vector3, combat_world: CombatWorld) -> Dictiona
 	}
 
 
-func update_hud(combat_world: CombatWorld, credits: int) -> void:
+func update_hud(combat_world: CombatWorld, credits: int, shield_hp: float = -1.0, shield_max: float = -1.0) -> void:
 	if not _built or combat_world == null:
 		return
 	_credits_label.text = "CR %d" % credits
@@ -516,12 +519,34 @@ func update_hud(combat_world: CombatWorld, credits: int) -> void:
 		var en_max: int = int(round(float(p.grid.stats.get("energy_max", 40.0))))
 		_hp_label.text = "HP %d/%d" % [hp_cur, hp_max]
 		_energy_label.text = "EN %d/%d" % [en_cur, en_max]
+
+		var sh_max_val: float = shield_max
+		var sh_cur_val: float = shield_hp
+		if sh_max_val < 0.0:
+			if p.has_method("get_shield_max"):
+				sh_max_val = float(p.call("get_shield_max"))
+			else:
+				sh_max_val = float(p.grid.stats.get("shield_max", 0.0))
+		if sh_cur_val < 0.0:
+			if p.has_method("get_shield_hp"):
+				sh_cur_val = float(p.call("get_shield_hp"))
+			elif p.get("shield_hp") != null:
+				sh_cur_val = float(p.get("shield_hp"))
+			else:
+				sh_cur_val = sh_max_val
+		if sh_max_val > 0.0:
+			_shield_label.visible = true
+			_shield_label.text = "SH %d/%d" % [int(round(maxf(0.0, sh_cur_val))), int(round(sh_max_val))]
+		else:
+			_shield_label.visible = false
+
 		var ovr: int = int(p.grid.stats.get("combo_overcharge_count", 0))
 		var ht: int = int(p.grid.stats.get("combo_heat_engine_count", 0))
 		var res: int = int(p.grid.stats.get("combo_resonance_count", 0))
 		_combos_label.text = "CMB %d/%d/%d" % [ovr, ht, res]
 	else:
 		_hp_label.text = "HP 0/0"
+		_shield_label.visible = false
 		_energy_label.text = "EN 0/0"
 		_combos_label.text = "CMB 0/0/0"
 

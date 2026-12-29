@@ -10,6 +10,7 @@ const TRACTOR_CONE_HALF_ANGLE_DEG: float = 38.0
 const FIRING_HEAT_DURATION: float = 0.60
 const LINEAR_DRAG_RATE: float = 0.45
 const THRUST_ACCEL_SCALE: float = 22.0
+const SHIELD_REGEN_DELAY: float = 1.5
 
 var is_player: bool = false
 var is_boss: bool = false
@@ -19,6 +20,9 @@ var visual_root: Node3D = null
 
 var vel: Vector3 = Vector3.ZERO
 var energy: float = 40.0
+var shield_hp: float = 0.0
+var shield_max: float = 0.0
+var shield_regen_delay_timer: float = 0.0
 var firing_heat_timer: float = 0.0
 var weapon_cooldowns: Dictionary = {}
 var destroyed: bool = false
@@ -41,6 +45,7 @@ var _tractor_imm_mesh: ImmediateMesh = null
 var _tractor_mat: StandardMaterial3D = null
 
 var _attach_glow_mesh: MeshInstance3D = null
+var _shield_bubble_mesh: MeshInstance3D = null
 var _attach_flash_timer: float = 0.0
 var _hit_flash_timer: float = 0.0
 
@@ -61,6 +66,7 @@ func setup(
 	vel = Vector3.ZERO
 	destroyed = false
 	firing_heat_timer = 0.0
+	shield_regen_delay_timer = 0.0
 	tractor_active = false
 	_attach_flash_timer = 0.0
 	_hit_flash_timer = 0.0
@@ -70,6 +76,11 @@ func setup(
 	if grid != null:
 		grid.recompute_stats()
 		energy = float(grid.stats.get("energy_max", 40.0))
+		shield_max = maxf(0.0, float(grid.stats.get("shield_max", 0.0)))
+		shield_hp = shield_max
+	else:
+		shield_max = 0.0
+		shield_hp = 0.0
 	name = "PlayerShip" if is_player else ("BossShip" if is_boss else "EnemyShip")
 	rebuild_visual()
 	_ensure_fx_nodes()
@@ -106,6 +117,26 @@ func _ensure_fx_nodes() -> void:
 		_attach_glow_mesh.visible = false
 		add_child(_attach_glow_mesh)
 
+	if _shield_bubble_mesh == null:
+		_shield_bubble_mesh = MeshInstance3D.new()
+		_shield_bubble_mesh.name = "ShieldBubble"
+		var sph := SphereMesh.new()
+		sph.radius = 2.6
+		sph.height = 5.2
+		sph.radial_segments = 20
+		sph.rings = 10
+		_shield_bubble_mesh.mesh = sph
+		_shield_bubble_mesh.scale = Vector3(1.0, 0.55, 1.0)
+		var s_mat := StandardMaterial3D.new()
+		s_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		s_mat.albedo_color = Color(0.20, 0.85, 1.0, 0.22)
+		s_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		s_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		s_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_shield_bubble_mesh.material_override = s_mat
+		_shield_bubble_mesh.visible = shield_hp > 0.0
+		add_child(_shield_bubble_mesh)
+
 
 func rebuild_visual() -> void:
 	if visual_root != null:
@@ -116,8 +147,11 @@ func rebuild_visual() -> void:
 	if grid == null:
 		return
 	grid.recompute_stats()
+	shield_max = maxf(0.0, float(grid.stats.get("shield_max", 0.0)))
+	shield_hp = clampf(shield_hp, 0.0, shield_max)
 	visual_root = ShipMeshBuilder.build_ship_visual(grid, is_player)
 	add_child(visual_root)
+	_sync_shield_visual()
 
 	var valid_weapons: Dictionary = {}
 	for w in grid.stats.get("weapon_configs", []):
@@ -181,10 +215,39 @@ func get_total_max_hp() -> float:
 	return maxf(1.0, float(grid.stats.get("total_max_hp", 1.0)))
 
 
+func get_shield_hp() -> float:
+	return maxf(0.0, shield_hp)
+
+
+func get_shield_max() -> float:
+	return maxf(0.0, shield_max)
+
+
+func _sync_shield_visual() -> void:
+	if _shield_bubble_mesh != null:
+		_shield_bubble_mesh.visible = (not destroyed and shield_hp > 0.0)
+
+
+func restore_energy(amount: float) -> void:
+	if destroyed or grid == null or amount <= 0.0:
+		return
+	var e_max: float = float(grid.stats.get("energy_max", 40.0))
+	energy = minf(e_max, energy + amount)
+
+
 func get_tractor_range() -> float:
 	if grid == null:
 		return 12.0
 	return float(grid.stats.get("tractor_range", 12.0))
+
+
+func get_cell_world_pos(cell: Vector2i) -> Vector3:
+	var local_offset := Vector3(
+		(float(cell.x) - float(GameData.CORE_POS.x)) * GameData.CELL_SIZE,
+		0.0,
+		(float(cell.y) - float(GameData.CORE_POS.y)) * GameData.CELL_SIZE
+	)
+	return position + local_offset.rotated(Vector3.UP, rotation.y)
 
 
 func get_module_world_pos(uid: int) -> Vector3:
@@ -241,11 +304,17 @@ func step_physics(dt: float, anomalies: Array, opposing_ships: Array = [], picku
 		_attach_flash_timer = maxf(0.0, _attach_flash_timer - dt)
 	if _hit_flash_timer > 0.0:
 		_hit_flash_timer = maxf(0.0, _hit_flash_timer - dt)
+	if shield_regen_delay_timer > 0.0:
+		shield_regen_delay_timer = maxf(0.0, shield_regen_delay_timer - dt_local)
 
 	var stats: Dictionary = grid.stats
 	var e_max: float = float(stats.get("energy_max", 40.0))
 	var e_regen: float = float(stats.get("energy_regen", 6.0))
 	energy = minf(e_max, energy + e_regen * dt_local)
+	if shield_regen_delay_timer <= 0.0 and shield_hp < shield_max:
+		var s_regen: float = float(stats.get("shield_regen", 0.0))
+		if s_regen > 0.0:
+			shield_hp = minf(shield_max, shield_hp + s_regen * dt_local)
 
 	for w_uid in weapon_cooldowns.keys():
 		weapon_cooldowns[w_uid] = maxf(0.0, float(weapon_cooldowns[w_uid]) - dt_local)
@@ -420,12 +489,17 @@ func _try_fire_weapons(opposing_ships: Array) -> void:
 				if get_forward_dir().dot(aim_t) >= 0.0:
 					fire_dir = aim_t
 
-		fired_projectile.emit(self, w, spawn_pos, fire_dir)
+		var payload: Dictionary = w.duplicate()
+		payload["splash_radius"] = float(w.get("splash_radius", 0.0))
+		payload["pierce_count"] = int(w.get("pierce_count", 1))
+		payload["siphon_on_hit"] = bool(w.get("siphon_on_hit", false))
+		fired_projectile.emit(self, payload, spawn_pos, fire_dir)
 
 
-func test_swept_hit(prev_pos: Vector3, next_pos: Vector3) -> Dictionary:
+func test_swept_hits(prev_pos: Vector3, next_pos: Vector3) -> Array[Dictionary]:
+	var hits: Array[Dictionary] = []
 	if destroyed or grid == null:
-		return {"hit": false}
+		return hits
 
 	var inv_yaw: float = -rotation.y
 	var p0_world := Vector3(prev_pos.x - position.x, 0.0, prev_pos.z - position.z)
@@ -437,14 +511,11 @@ func test_swept_hit(prev_pos: Vector3, next_pos: Vector3) -> Dictionary:
 	var dz: float = p1.z - p0.z
 	var half: float = 0.5 * GameData.CELL_SIZE
 
-	var best_t: float = INF
-	var best_uid: int = -1
-	var best_mod_id: String = ""
-
 	for uid_key in grid.modules:
 		var uid: int = int(uid_key)
 		var mod: Dictionary = grid.modules[uid]
 		var cells: Array = mod["cells"]
+		var mod_best_t: float = INF
 		for cell in cells:
 			var cx: float = (float(cell.x) - float(GameData.CORE_POS.x)) * GameData.CELL_SIZE
 			var cz: float = (float(cell.y) - float(GameData.CORE_POS.y)) * GameData.CELL_SIZE
@@ -488,58 +559,89 @@ func test_swept_hit(prev_pos: Vector3, next_pos: Vector3) -> Dictionary:
 				if t_min > t_max:
 					continue
 
-			if t_min < best_t:
-				best_t = t_min
-				best_uid = uid
-				best_mod_id = String(mod["module_id"])
+			if t_min < mod_best_t:
+				mod_best_t = t_min
 
-	if best_uid != -1:
-		var hit_world: Vector3 = prev_pos.lerp(next_pos, best_t)
-		hit_world.y = 0.0
-		return {
-			"hit": true,
-			"uid": best_uid,
-			"module_id": best_mod_id,
-			"hit_pos": hit_world,
-			"t": best_t,
-		}
-	return {"hit": false}
+		if mod_best_t < INF:
+			var hit_world: Vector3 = prev_pos.lerp(next_pos, mod_best_t)
+			hit_world.y = 0.0
+			hits.append({
+				"hit": true,
+				"uid": uid,
+				"module_id": String(mod["module_id"]),
+				"hit_pos": hit_world,
+				"t": mod_best_t,
+			})
+
+	hits.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["t"]) < float(b["t"])
+	)
+	return hits
+
+
+func test_swept_hit(prev_pos: Vector3, next_pos: Vector3) -> Dictionary:
+	var hits: Array[Dictionary] = test_swept_hits(prev_pos, next_pos)
+	if hits.is_empty():
+		return {"hit": false}
+	return hits[0]
 
 
 func apply_core_damage(dmg: float) -> void:
-	if destroyed or grid == null:
+	if destroyed or grid == null or dmg <= 0.0:
 		return
 	var core_uid: int = grid.get_core_uid()
 	if core_uid == -1:
-		_trigger_ship_destroyed()
+		var rem: float = dmg
+		if shield_hp > 0.0:
+			var absorbed: float = minf(rem, shield_hp)
+			shield_hp -= absorbed
+			rem -= absorbed
+			shield_regen_delay_timer = SHIELD_REGEN_DELAY
+			_sync_shield_visual()
+		if rem > 0.0:
+			_trigger_ship_destroyed()
 		return
 	apply_hit(core_uid, dmg)
 
 
 func apply_hit(uid: int, dmg: float) -> Dictionary:
-	if destroyed or grid == null or not grid.modules.has(uid):
-		return {"destroyed_ship": false, "detached": []}
+	if destroyed or grid == null or not grid.modules.has(uid) or dmg <= 0.0:
+		return {"destroyed_ship": false, "detached": [], "shield_absorbed": 0.0}
+
+	var eff_dmg: float = dmg
+	var absorbed: float = 0.0
+	if shield_hp > 0.0:
+		absorbed = minf(eff_dmg, shield_hp)
+		shield_hp -= absorbed
+		eff_dmg -= absorbed
+		shield_regen_delay_timer = SHIELD_REGEN_DELAY
+	elif shield_max > 0.0:
+		shield_regen_delay_timer = SHIELD_REGEN_DELAY
+	_sync_shield_visual()
+
+	_hit_flash_timer = 0.12
+	if eff_dmg <= 0.0:
+		return {"destroyed_ship": false, "detached": [], "shield_absorbed": absorbed}
 
 	var mod: Dictionary = grid.modules[uid]
-	mod["hp"] = float(mod["hp"]) - dmg
-	_hit_flash_timer = 0.12
+	mod["hp"] = float(mod["hp"]) - eff_dmg
 
 	if String(mod["module_id"]) == "core":
 		grid.recompute_stats()
 		if float(mod["hp"]) <= 0.0:
 			_trigger_ship_destroyed()
-			return {"destroyed_ship": true, "detached": []}
-		return {"destroyed_ship": false, "detached": []}
+			return {"destroyed_ship": true, "detached": [], "shield_absorbed": absorbed}
+		return {"destroyed_ship": false, "detached": [], "shield_absorbed": absorbed}
 
 	if float(mod["hp"]) <= 0.0:
 		var mod_pos: Vector3 = get_module_world_pos(uid)
 		var detached: Array[Dictionary] = grid.combat_detach_module(uid)
 		rebuild_visual()
 		module_destroyed.emit(self, detached, mod_pos)
-		return {"destroyed_ship": false, "detached": detached, "pos": mod_pos}
+		return {"destroyed_ship": false, "detached": detached, "pos": mod_pos, "shield_absorbed": absorbed}
 
 	grid.recompute_stats()
-	return {"destroyed_ship": false, "detached": []}
+	return {"destroyed_ship": false, "detached": [], "shield_absorbed": absorbed}
 
 
 func _trigger_ship_destroyed() -> void:
@@ -549,6 +651,8 @@ func _trigger_ship_destroyed() -> void:
 	tractor_active = false
 	if _tractor_mesh_instance != null:
 		_tractor_mesh_instance.visible = false
+	if _shield_bubble_mesh != null:
+		_shield_bubble_mesh.visible = false
 
 	var non_core_ids: Array[String] = []
 	if grid != null:
@@ -606,12 +710,16 @@ func hot_attach_module(module_id: String) -> Dictionary:
 	var slot: Dictionary = grid.find_first_valid_slot(module_id)
 	if not bool(slot.get("ok", false)):
 		return {"ok": false, "attached": false}
+	var old_shield_max: float = shield_max
 	var origin: Vector2i = slot["origin"]
 	var rot: int = int(slot["rotation"])
 	var uid: int = grid.place_module(module_id, origin, rot, true)
 	if uid <= 0:
 		return {"ok": false, "attached": false}
 	rebuild_visual()
+	if shield_max > old_shield_max:
+		shield_hp = minf(shield_max, shield_hp + (shield_max - old_shield_max))
+	_sync_shield_visual()
 	_attach_flash_timer = 0.45
 	module_hot_attached.emit(self, module_id, origin, rot)
 	return {"ok": true, "attached": true, "uid": uid, "origin": origin, "rotation": rot}
@@ -620,6 +728,8 @@ func hot_attach_module(module_id: String) -> Dictionary:
 func _update_fx_visuals(pickups: Array) -> void:
 	if _attach_glow_mesh != null:
 		_attach_glow_mesh.visible = _attach_flash_timer > 0.0
+	if _shield_bubble_mesh != null:
+		_shield_bubble_mesh.visible = (not destroyed and shield_hp > 0.0)
 
 	if _tractor_mesh_instance == null or _tractor_imm_mesh == null:
 		return

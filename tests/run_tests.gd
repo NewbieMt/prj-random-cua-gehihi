@@ -5,7 +5,7 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
-	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4 + Exp1) ===")
+	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4 + Exp1 + Exp2) ===")
 	_test_polyomino_rotation_and_placement()
 	_test_removal_detach_slots_and_snapshot()
 	_test_living_grid_combos()
@@ -15,6 +15,7 @@ func _initialize() -> void:
 	await _run_m4_e2e_tests()
 	await _run_gate2_regression_tests()
 	await _run_exp1_acceptance_tests()
+	await _run_exp2_acceptance_tests()
 	print("=== Summary: %d passed, 0 failed ===" % _passed if _failed == 0 else "=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -982,6 +983,7 @@ func _run_m4_e2e_tests() -> void:
 
 func _run_gate2_regression_tests() -> void:
 	print("--- Gate 2 Regression Tests ---")
+	seed(42)
 	var world: CombatWorld = _make_combat_world()
 
 	# 1. Array-mutation Event Horizon test:
@@ -1472,4 +1474,300 @@ func _test_exp1_combat_mechanics() -> void:
 	world.clear_world()
 	await process_frame
 	world.queue_free()
+	await process_frame
+
+
+func _run_exp2_acceptance_tests() -> void:
+	print("--- Expansion Wave 2 Acceptance Tests ---")
+	_test_exp2_sectors_and_presets()
+	await _test_exp2_anomalies_and_boss_phases()
+	await _test_exp2_galaxy_and_combat_hud()
+
+
+func _test_exp2_sectors_and_presets() -> void:
+	_check(GameData.SECTORS.size() == 12, "Exp2 SECTORS.size() == 12")
+	for i in range(1, 13):
+		var sid: String = "SEC-%02d" % i
+		var sec: Dictionary = GameData.get_sector(sid)
+		_check(
+			not sec.is_empty()
+			and not String(sec.get("anomaly_type", "")).is_empty()
+			and not String(sec.get("boss_preset", "")).is_empty()
+			and int(sec.get("reward_credits", 0)) > 0,
+			"Exp2 sector '%s' valid with anomaly_type and boss_preset" % sid)
+
+	for sid in ["SEC-01", "SEC-03", "SEC-06", "SEC-12"]:
+		for w in [1, 2, 3]:
+			var presets: Array = GameData.get_wave_enemy_presets(sid, w)
+			_check(not presets.is_empty(), "Exp2 get_wave_enemy_presets(%s, %d) non-empty" % [sid, w])
+
+	var new_presets: Array[String] = [
+		"interceptor", "sniper_frigate", "shield_barge",
+		"bomber_wing", "boss_singularity", "boss_leviathan",
+	]
+	for preset in new_presets:
+		var grid: ShipGrid = GameData.create_enemy_grid(preset)
+		var conn: Dictionary = grid._bfs_connected_uids()
+		_check(
+			grid != null and grid.get_core_uid() != -1
+			and conn.size() == grid.modules.size()
+			and float(grid.stats["total_hp"]) > 0.0
+			and (grid.stats["weapon_configs"] as Array).size() > 0,
+			"Exp2 preset '%s' builds 4-connected ShipGrid with weapons & HP" % preset)
+		var vis: Node3D = ShipMeshBuilder.build_ship_visual(grid, false)
+		_check(vis != null and vis.get_child_count() == grid.modules.size(),
+			"Exp2 ShipMeshBuilder builds valid visual for '%s'" % preset)
+		vis.free()
+
+
+func _test_exp2_anomalies_and_boss_phases() -> void:
+	# 1. GravityMath Time Vortex haste + slow*haste overlap + zero gravity pull/damage
+	var vortex: Dictionary = {
+		"center": Vector3.ZERO,
+		"outer_radius": 17.0,
+		"event_horizon_radius": 2.5,
+		"gravity_strength": 0.0,
+		"time_dilation_min": 1.65,
+	}
+	var bh: Dictionary = {
+		"center": Vector3(8.0, 0.0, 0.0),
+		"outer_radius": 18.0,
+		"event_horizon_radius": 2.6,
+		"gravity_strength": 160.0,
+		"time_dilation_min": 0.35,
+	}
+	_check_near(GravityMath.get_time_dilation(Vector3(1.0, 0.0, 0.0), [vortex]), 1.65, 1e-4,
+		"Exp2 Time Vortex dilation == 1.65 near center")
+	var td_mid: float = GravityMath.get_time_dilation(Vector3(8.0, 0.0, 0.0), [vortex])
+	_check(td_mid > 1.0 and td_mid < 1.65, "Exp2 Time Vortex dilation strictly in (1.0, 1.65) mid-zone", str(td_mid))
+	var td_v_only: float = GravityMath.get_time_dilation(Vector3(4.0, 0.0, 0.0), [vortex])
+	var td_bh_only: float = GravityMath.get_time_dilation(Vector3(4.0, 0.0, 0.0), [bh])
+	var td_both: float = GravityMath.get_time_dilation(Vector3(4.0, 0.0, 0.0), [bh, vortex])
+	_check_near(td_both, td_bh_only * td_v_only, 1e-4,
+		"Exp2 overlapping black hole + time vortex multiplies slow * haste")
+	var g_vortex_ship: Dictionary = GravityMath.step_ship_gravity(Vector3(1.5, 0.0, 0.0), Vector3(0.0, 0.0, 10.0), 0.05, [vortex])
+	_check(g_vortex_ship["vel"] == Vector3(0.0, 0.0, 10.0) and float(g_vortex_ship["damage"]) == 0.0 and not bool(g_vortex_ship["repulsed"]),
+		"Exp2 Time Vortex applies zero radial gravity pull or damage")
+	_check(not GravityMath.should_absorb_projectile(Vector3.ZERO, [vortex]),
+		"Exp2 Time Vortex does not absorb projectiles")
+
+	# Live CombatWorld Time Vortex haste (higher speed & faster cooldown tick)
+	var world: CombatWorld = _make_combat_world()
+	world.start_sector("SEC-02", GameData.create_player_starter_grid()) # SEC-02 has time_vortex
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	var anchor := world.spawn_enemy("scout", Vector3(-55.0, 0.0, -55.0), false)
+	anchor.set_control_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	var tv := world.spawn_anomaly_typed("time_vortex", Vector3(0.0, 0.0, -10.0))
+	var p: ShipActor = world.get_player_ship()
+	p.position = tv.center
+	p.vel = Vector3.ZERO
+	var w_uid: int = int(p.grid.stats["weapon_configs"][0]["uid"])
+	p.weapon_cooldowns[w_uid] = 0.45
+	for _t in range(5):
+		world.set_player_input(Vector2(0.0, -1.0), Vector3(0.0, 0.0, -50.0), true, false, false, false)
+		world.step_simulation(0.05)
+	var vortex_speed: float = p.vel.length()
+	var vortex_cd_left: float = float(p.weapon_cooldowns[w_uid])
+	_check(p.last_dilation > 1.5, "Exp2 live player inside time_vortex gets dilation > 1.5", str(p.last_dilation))
+
+	# Compare outside anomaly
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	p.position = Vector3(0.0, 0.0, -10.0)
+	p.vel = Vector3.ZERO
+	p.weapon_cooldowns[w_uid] = 0.45
+	for _t in range(5):
+		world.set_player_input(Vector2(0.0, -1.0), Vector3(0.0, 0.0, -50.0), true, false, false, false)
+		world.step_simulation(0.05)
+	var normal_speed: float = p.vel.length()
+	var normal_cd_left: float = float(p.weapon_cooldowns[w_uid])
+	_check(vortex_speed > normal_speed + 0.5 and vortex_cd_left < normal_cd_left - 0.05,
+		"Exp2 live time_vortex accelerates ship movement and weapon cooldown recovery",
+		"spd %.2f vs %.2f, cd %.3f vs %.3f" % [vortex_speed, normal_speed, vortex_cd_left, normal_cd_left])
+
+	# 2. Binary Black Hole: SEC-05 spawns 2 orbiting singularities that move over step(dt)
+	world.start_sector("SEC-05", GameData.create_player_starter_grid())
+	var anoms_bin: Array = world.get_anomalies()
+	_check(anoms_bin.size() == 2 and anoms_bin[0].anomaly_type == "binary_black_hole" and anoms_bin[1].anomaly_type == "binary_black_hole",
+		"Exp2 SEC-05 spawns 2 binary_black_hole anomalies")
+	var b0_start: Vector3 = anoms_bin[0].center
+	var b1_start: Vector3 = anoms_bin[1].center
+	for _t in range(10):
+		world.step_simulation(0.05)
+	_check(anoms_bin[0].center.distance_to(b0_start) > 0.5 and anoms_bin[1].center.distance_to(b1_start) > 0.5,
+		"Exp2 binary_black_hole singularities orbit over step_simulation")
+
+	# 3. Pulsar Magnetar: fires at 4.5s, outward impulse + shield/energy drain + deflects projectiles
+	var p_sh_grid := GameData.create_hull_grid("bastion")
+	p_sh_grid.place_module("shield_gen", Vector2i(3, 4), 0, true)
+	world.start_sector("SEC-03", p_sh_grid)
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	var pul_anchor := world.spawn_enemy("scout", Vector3(-55.0, 0.0, -55.0), false)
+	pul_anchor.set_control_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	var pulsar := world.spawn_anomaly_typed("pulsar", Vector3(0.0, 0.0, -10.0))
+	var pp: ShipActor = world.get_player_ship()
+	pp.position = Vector3(6.0, 0.0, -10.0)
+	pp.vel = Vector3.ZERO
+	world._on_ship_fired_projectile(pp, {"module_id": "cannon", "proj_speed": 10.0, "dmg": 10.0},
+		Vector3(4.0, 0.0, -12.0), Vector3(0.0, 0.0, 1.0))
+
+	for _t in range(88): # 4.4s < 4.5s pulse_interval
+		pp.position = Vector3(6.0, 0.0, -10.0)
+		pp.vel = Vector3.ZERO
+		if not world.get_projectiles().is_empty():
+			world.get_projectiles()[0]["pos"] = Vector3(4.0, 0.0, -10.0)
+			world.get_projectiles()[0]["vel"] = Vector3(0.0, 0.0, 10.0)
+			world.get_projectiles()[0]["age"] = 0.0
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.05)
+
+	var pre_pulse_sh: float = pp.get_shield_hp()
+	var pre_pulse_en: float = pp.energy
+	for _t in range(4): # +0.2s -> crosses 4.5s pulse
+		world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+		world.step_simulation(0.05)
+
+	_check(pp.vel.x > 5.0, "Exp2 pulsar pulse applies outward radial impulse", "vel=%s" % pp.vel)
+	_check(pp.get_shield_hp() < pre_pulse_sh and pp.energy < pre_pulse_en,
+		"Exp2 pulsar pulse drains nearby ship shield and energy",
+		"sh %.1f->%.1f en %.1f->%.1f" % [pre_pulse_sh, pp.get_shield_hp(), pre_pulse_en, pp.energy])
+	var proj_deflected: bool = (not world.get_projectiles().is_empty() and float(world.get_projectiles()[0]["vel"].x) > 2.0)
+	_check(proj_deflected, "Exp2 pulsar pulse deflects nearby projectile outward")
+
+	# 4. Wormhole Pair: SEC-04 teleports ships (1.2s cd) and projectiles (0.35s cd) without intermediate swept hit
+	world.start_sector("SEC-04", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	var wp_anoms: Array = world.get_anomalies()
+	_check(wp_anoms.size() == 2 and wp_anoms[0].anomaly_type == "wormhole_pair" and wp_anoms[0].linked_portal == wp_anoms[1],
+		"Exp2 SEC-04 spawns linked wormhole_pair")
+	var pa = wp_anoms[0]
+	var pb = wp_anoms[1]
+
+	# Ship teleport + 1.2s cooldown
+	var wp_ship: ShipActor = world.get_player_ship()
+	wp_ship.position = pa.center + Vector3(0.5, 0.0, 0.0)
+	wp_ship.vel = Vector3(10.0, 0.0, 0.0)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+	world.step_simulation(0.02)
+	_check(GravityMath.dist_xz(wp_ship.position, pb.center) < 6.0 and wp_ship.wormhole_cooldown >= 1.1,
+		"Exp2 wormhole_pair teleports ship to linked exit with 1.2s cooldown",
+		"pos=%s cd=%.2f" % [wp_ship.position, wp_ship.wormhole_cooldown])
+	wp_ship.position = pb.center
+	world.step_simulation(0.02)
+	_check(GravityMath.dist_xz(wp_ship.position, pb.center) < 2.0,
+		"Exp2 wormhole_pair cooldown blocks immediate ship ping-pong")
+
+	# Projectile teleport + 0.35s cooldown + NO intermediate swept hit across arena
+	var mid_scout := world.spawn_enemy("scout", Vector3(0.0, 0.0, pa.center.z), false)
+	var mid_pre_hp: float = mid_scout.get_core_hp()
+	world._on_ship_fired_projectile(wp_ship, {"module_id": "cannon", "proj_speed": 30.0, "dmg": 25.0},
+		pa.center - Vector3(0.2, 0.0, 0.0), Vector3(1.0, 0.0, 0.0))
+	world.step_simulation(0.02)
+	var wp_proj_ok: bool = false
+	var wp_proj_cd: float = 0.0
+	if not world.get_projectiles().is_empty():
+		var pr: Dictionary = world.get_projectiles()[0]
+		wp_proj_cd = float(pr["wormhole_cooldown"])
+		wp_proj_ok = GravityMath.dist_xz(pr["pos"], pb.center) < 6.0 and wp_proj_cd > 0.25
+	_check(wp_proj_ok, "Exp2 wormhole_pair teleports projectile with 0.35s cooldown", "cd=%.2f" % wp_proj_cd)
+	_check_near(mid_scout.get_core_hp(), mid_pre_hp, 1e-4,
+		"Exp2 wormhole teleport does NOT trigger intermediate swept hit across arena")
+
+	# 5. Multi-Phase Bosses: boss_singularity & boss_leviathan
+	world.start_sector("SEC-07", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+
+	var b_sing := world.spawn_enemy("boss_singularity", Vector3(0.0, 0.0, -20.0), true)
+	var pre_sing_anoms: int = world.get_anomalies().size()
+	var sing_break_dmg: float = b_sing.get_shield_hp() + b_sing.get_core_max_hp() * 0.50
+	b_sing.apply_core_damage(sing_break_dmg)
+	_check(b_sing.boss_phase == 2 and world.get_anomalies().size() == pre_sing_anoms + 1,
+		"Exp2 boss_singularity enters Phase 2 at <= 55% HP and spawns extra black_hole",
+		"phase=%d anoms=%d->%d" % [b_sing.boss_phase, pre_sing_anoms, world.get_anomalies().size()])
+
+	var b_levi := world.spawn_enemy("boss_leviathan", Vector3(15.0, 0.0, -20.0), true)
+	var pre_levi_enemies: int = world.get_enemy_ships().size()
+	var levi_break_dmg: float = b_levi.get_shield_hp() + b_levi.get_core_max_hp() * 0.50
+	b_levi.apply_core_damage(levi_break_dmg)
+	_check(b_levi.boss_phase == 2 and world.get_enemy_ships().size() == pre_levi_enemies + 2,
+		"Exp2 boss_leviathan enters Phase 2 at <= 55% HP and spawns 2 interceptor escorts",
+		"phase=%d enemies=%d->%d" % [b_levi.boss_phase, pre_levi_enemies, world.get_enemy_ships().size()])
+
+	world.clear_world()
+	await process_frame
+	world.queue_free()
+	await process_frame
+
+
+func _test_exp2_galaxy_and_combat_hud() -> void:
+	var sv := SubViewport.new()
+	sv.size = Vector2i(1280, 720)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	get_root().add_child(sv)
+
+	var main_scene: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	var main_node: Main = main_scene.instantiate() as Main
+	sv.add_child(main_node)
+	await process_frame
+
+	# GalaxyUI renders all 12 sector buttons + anomaly & boss tags
+	var btn_count: int = 0
+	for i in range(1, 13):
+		if main_node.galaxy_ui.get_sector_button("SEC-%02d" % i) != null:
+			btn_count += 1
+	_check(btn_count == 12, "Exp2 GalaxyUI renders all 12 sector buttons")
+
+	main_node.galaxy_ui.get_sector_button("SEC-07").pressed.emit()
+	_check(
+		main_node.galaxy_ui._anomaly_type_val.text == "TIME VORTEX"
+		and main_node.galaxy_ui._boss_val.text == "SINGULARITY",
+		"Exp2 GalaxyUI displays TIME VORTEX and SINGULARITY tags for SEC-07",
+		"%s / %s" % [main_node.galaxy_ui._anomaly_type_val.text, main_node.galaxy_ui._boss_val.text])
+
+	main_node.galaxy_ui.get_sector_button("SEC-12").pressed.emit()
+	_check(
+		main_node.galaxy_ui._anomaly_type_val.text == "MIXED"
+		and main_node.galaxy_ui._boss_val.text == "LEVIATHAN",
+		"Exp2 GalaxyUI displays MIXED and LEVIATHAN tags for SEC-12",
+		"%s / %s" % [main_node.galaxy_ui._anomaly_type_val.text, main_node.galaxy_ui._boss_val.text])
+
+	# CombatHUD TD x... and [P2]
+	main_node.start_combat("SEC-07")
+	await process_frame
+	var cw: CombatWorld = main_node.combat_world
+	for e in cw.get_enemy_ships().duplicate():
+		e.queue_free()
+	cw.get_enemy_ships().clear()
+	var tv := cw.spawn_anomaly_typed("time_vortex", Vector3(0.0, 0.0, -10.0))
+	cw.player_ship.position = tv.center
+	cw.player_ship.step_physics(0.02, cw.get_anomalies(), [], [])
+	var boss := cw.spawn_enemy("boss_singularity", Vector3(0.0, 0.0, -25.0), true)
+	boss.apply_core_damage(boss.get_shield_hp() + boss.get_core_max_hp() * 0.50)
+	main_node._update_combat_hud_now()
+
+	_check(main_node.combat_hud._dilation_label.visible and main_node.combat_hud._dilation_label.text.begins_with("TD x"),
+		"Exp2 CombatHUD displays TD x... when inside Time Vortex", main_node.combat_hud._dilation_label.text)
+	_check(main_node.combat_hud._boss_label.visible and main_node.combat_hud._boss_label.text.ends_with("[P2]"),
+		"Exp2 CombatHUD displays [P2] when multi-phase boss enters Phase 2", main_node.combat_hud._boss_label.text)
+
+	cw.clear_world()
+	await process_frame
+	sv.queue_free()
 	await process_frame

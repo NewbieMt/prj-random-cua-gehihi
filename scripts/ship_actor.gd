@@ -5,6 +5,7 @@ signal fired_projectile(shooter: ShipActor, weapon_cfg: Dictionary, spawn_pos: V
 signal module_destroyed(ship: ShipActor, detached_modules: Array[Dictionary], world_pos: Vector3)
 signal ship_destroyed(ship: ShipActor, drop_module_id: String)
 signal module_hot_attached(ship: ShipActor, module_id: String, origin: Vector2i, rotation: int)
+signal boss_phase_changed(ship: ShipActor, new_phase: int)
 
 const TRACTOR_CONE_HALF_ANGLE_DEG: float = 38.0
 const FIRING_HEAT_DURATION: float = 0.60
@@ -27,6 +28,8 @@ var firing_heat_timer: float = 0.0
 var weapon_cooldowns: Dictionary = {}
 var destroyed: bool = false
 var last_dilation: float = 1.0
+var wormhole_cooldown: float = 0.0
+var boss_phase: int = 1
 
 var tractor_active: bool = false
 var is_touch_mode: bool = false
@@ -67,6 +70,8 @@ func setup(
 	destroyed = false
 	firing_heat_timer = 0.0
 	shield_regen_delay_timer = 0.0
+	wormhole_cooldown = 0.0
+	boss_phase = 1
 	tractor_active = false
 	_attach_flash_timer = 0.0
 	_hit_flash_timer = 0.0
@@ -306,6 +311,8 @@ func step_physics(dt: float, anomalies: Array, opposing_ships: Array = [], picku
 		_hit_flash_timer = maxf(0.0, _hit_flash_timer - dt)
 	if shield_regen_delay_timer > 0.0:
 		shield_regen_delay_timer = maxf(0.0, shield_regen_delay_timer - dt_local)
+	if wormhole_cooldown > 0.0:
+		wormhole_cooldown = maxf(0.0, wormhole_cooldown - dt)
 
 	var stats: Dictionary = grid.stats
 	var e_max: float = float(stats.get("energy_max", 40.0))
@@ -454,6 +461,8 @@ func _try_fire_weapons(opposing_ships: Array) -> void:
 	var enemy_cd_factor: float = 1.0
 	if not is_player:
 		enemy_cd_factor = 1.85 if is_boss else 2.00
+		if is_boss and boss_phase >= 2:
+			enemy_cd_factor *= 0.78
 
 	var weapon_configs: Array = grid.stats.get("weapon_configs", [])
 	for w in weapon_configs:
@@ -631,6 +640,7 @@ func apply_hit(uid: int, dmg: float) -> Dictionary:
 		if float(mod["hp"]) <= 0.0:
 			_trigger_ship_destroyed()
 			return {"destroyed_ship": true, "detached": [], "shield_absorbed": absorbed}
+		_check_boss_phase_transition()
 		return {"destroyed_ship": false, "detached": [], "shield_absorbed": absorbed}
 
 	if float(mod["hp"]) <= 0.0:
@@ -642,6 +652,30 @@ func apply_hit(uid: int, dmg: float) -> Dictionary:
 
 	grid.recompute_stats()
 	return {"destroyed_ship": false, "detached": [], "shield_absorbed": absorbed}
+
+
+func _check_boss_phase_transition() -> void:
+	if destroyed or not is_boss or boss_phase != 1:
+		return
+	if preset_id != "boss_singularity" and preset_id != "boss_leviathan":
+		return
+	var core_hp: float = get_core_hp()
+	var core_max: float = get_core_max_hp()
+	if core_hp > 0.0 and core_hp <= 0.55 * core_max:
+		boss_phase = 2
+		boss_phase_changed.emit(self, 2)
+
+
+func apply_pulsar_disruption(impulse: Vector3, drain: float) -> void:
+	if destroyed:
+		return
+	vel += Vector3(impulse.x, 0.0, impulse.z)
+	if drain > 0.0:
+		if shield_hp > 0.0:
+			shield_hp = maxf(0.0, shield_hp - drain)
+			shield_regen_delay_timer = SHIELD_REGEN_DELAY
+			_sync_shield_visual()
+		energy = maxf(0.0, energy - drain)
 
 
 func _trigger_ship_destroyed() -> void:

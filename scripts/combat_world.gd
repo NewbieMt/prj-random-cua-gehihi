@@ -157,17 +157,50 @@ func start_sector(sector_id: String, player_grid: ShipGrid) -> void:
 		_update_backdrop_position()
 
 	var anomaly_count: int = int(sector.get("anomaly_count", 1))
+	var anom_type: String = String(sector.get("anomaly_type", "black_hole"))
 	var anomaly_offsets: Array[Vector3] = [
 		Vector3(24.0, 0.0, -14.0),
 		Vector3(-25.0, 0.0, -16.0),
 		Vector3(0.0, 0.0, -34.0),
 	]
-	for i in range(anomaly_count):
-		var pos: Vector3 = anomaly_offsets[i % anomaly_offsets.size()]
-		if i >= anomaly_offsets.size():
-			var ang: float = float(i) * 2.1
-			pos = Vector3(cos(ang) * 28.0, 0.0, sin(ang) * 28.0 - 12.0)
-		spawn_anomaly(pos)
+
+	match anom_type:
+		"binary_black_hole":
+			var bin_center := Vector3(0.0, 0.0, -18.0)
+			var bin_count: int = maxi(anomaly_count, 2)
+			var bin_radius: float = 11.0
+			for i in range(bin_count):
+				var ang: float = TAU * float(i) / float(bin_count)
+				var pos := Vector3(bin_center.x + cos(ang) * bin_radius, 0.0, bin_center.z + sin(ang) * bin_radius)
+				var bhole: PickupAnomaly.GravityAnomaly = spawn_anomaly_typed("binary_black_hole", pos)
+				bhole.orbit_center = bin_center
+				bhole.orbit_radius = bin_radius
+				bhole.orbit_angle = ang
+				bhole.orbit_speed = 0.55
+		"wormhole_pair":
+			var pair_count: int = maxi(1, int(ceil(float(anomaly_count) * 0.5)))
+			for p_i in range(pair_count):
+				var z_off: float = -14.0 - float(p_i) * 18.0
+				var pa: PickupAnomaly.GravityAnomaly = spawn_anomaly_typed("wormhole_pair", Vector3(-22.0, 0.0, z_off))
+				var pb: PickupAnomaly.GravityAnomaly = spawn_anomaly_typed("wormhole_pair", Vector3(22.0, 0.0, z_off))
+				pa.linked_portal = pb
+				pb.linked_portal = pa
+		"mixed":
+			var mix_types: Array[String] = ["black_hole", "time_vortex", "pulsar"]
+			for i in range(maxi(anomaly_count, 3)):
+				var t_name: String = mix_types[i % mix_types.size()]
+				var pos: Vector3 = anomaly_offsets[i % anomaly_offsets.size()]
+				if i >= anomaly_offsets.size():
+					var ang: float = float(i) * 2.1
+					pos = Vector3(cos(ang) * 28.0, 0.0, sin(ang) * 28.0 - 12.0)
+				spawn_anomaly_typed(t_name, pos)
+		_:
+			for i in range(anomaly_count):
+				var pos: Vector3 = anomaly_offsets[i % anomaly_offsets.size()]
+				if i >= anomaly_offsets.size():
+					var ang: float = float(i) * 2.1
+					pos = Vector3(cos(ang) * 28.0, 0.0, sin(ang) * 28.0 - 12.0)
+				spawn_anomaly_typed(anom_type, pos)
 
 	total_waves = int(sector.get("waves", 2)) + 1
 	active = true
@@ -179,6 +212,7 @@ func _connect_ship_signals(ship: ShipActor) -> void:
 	ship.module_destroyed.connect(_on_ship_module_destroyed)
 	ship.ship_destroyed.connect(_on_ship_destroyed)
 	ship.module_hot_attached.connect(_on_ship_module_hot_attached)
+	ship.boss_phase_changed.connect(_on_boss_phase_changed)
 
 
 func spawn_anomaly(
@@ -186,14 +220,31 @@ func spawn_anomaly(
 	outer_radius: float = GravityMath.DEFAULT_OUTER_RADIUS,
 	eh_radius: float = GravityMath.DEFAULT_EVENT_HORIZON_RADIUS,
 	strength: float = GravityMath.DEFAULT_GRAVITY_STRENGTH,
-	td_min: float = GravityMath.DEFAULT_TIME_DILATION_MIN
+	td_min: float = GravityMath.DEFAULT_TIME_DILATION_MIN,
+	anomaly_type: String = "black_hole"
 ) -> PickupAnomaly.GravityAnomaly:
 	_ensure_nodes()
 	var anomaly := PickupAnomaly.GravityAnomaly.new()
-	anomaly.setup(center, outer_radius, eh_radius, strength, td_min)
+	anomaly.setup(center, outer_radius, eh_radius, strength, td_min, anomaly_type)
 	_anomalies_root.add_child(anomaly)
 	anomalies.append(anomaly)
 	return anomaly
+
+
+func spawn_anomaly_typed(anomaly_type: String, center: Vector3) -> PickupAnomaly.GravityAnomaly:
+	match anomaly_type:
+		"binary_black_hole":
+			return spawn_anomaly(center, 15.0, 2.2, 140.0, 0.40, "binary_black_hole")
+		"pulsar":
+			return spawn_anomaly(center, 18.0, 2.4, 40.0, 0.85, "pulsar")
+		"time_vortex":
+			return spawn_anomaly(center, 17.0, 2.5, 0.0, 1.65, "time_vortex")
+		"wormhole_pair":
+			var wp := spawn_anomaly(center, 12.0, 0.0, 0.0, 1.0, "wormhole_pair")
+			wp.portal_radius = 3.0
+			return wp
+		_:
+			return spawn_anomaly(center, 18.0, 2.6, 160.0, 0.35, "black_hole")
 
 
 func spawn_salvage(module_id: String, pos: Vector3, vel: Vector3 = Vector3.ZERO) -> PickupAnomaly.SalvagePickup:
@@ -235,34 +286,14 @@ func _spawn_wave(wave_idx: int) -> void:
 			spawn_enemy("scout", _clamp_spawn_pos(b_pos + Vector3(9.0, 0.0, 4.0)), false)
 		sfx_event.emit("boss_spawn")
 	else:
-		var presets: Array[String] = _get_wave_presets(tier, wave_idx)
+		var presets: Array = GameData.get_wave_enemy_presets(current_sector_id, wave_idx)
 		var count: int = presets.size()
 		for i in range(count):
 			var spread: float = (float(i) - float(count - 1) * 0.5) * 10.0
 			var e_pos: Vector3 = _clamp_spawn_pos(base_center + Vector3(spread, 0.0, -float(i % 2) * 5.0))
-			spawn_enemy(presets[i], e_pos, false)
+			spawn_enemy(String(presets[i]), e_pos, false)
 
 	wave_changed.emit(current_wave, total_waves, is_boss_wave)
-
-
-func _get_wave_presets(tier: int, wave_idx: int) -> Array[String]:
-	var out: Array[String] = []
-	var raw: Array = []
-	if tier <= 1:
-		raw = ["scout", "scout"] if wave_idx == 1 else ["scout", "fighter"]
-	elif tier == 2:
-		raw = ["scout", "fighter"] if wave_idx == 1 else ["fighter", "fighter"]
-	elif tier == 3:
-		raw = ["scout", "fighter", "fighter"] if wave_idx == 1 else ["fighter", "cruiser"]
-	elif tier == 4:
-		raw = ["fighter", "fighter", "scout"] if wave_idx == 1 else ["fighter", "cruiser", "scout"]
-	elif tier == 5:
-		raw = ["fighter", "cruiser"] if wave_idx == 1 else ["fighter", "cruiser", "cruiser"]
-	else:
-		raw = ["fighter", "cruiser", "fighter"] if wave_idx == 1 else ["cruiser", "cruiser", "fighter"]
-	for item in raw:
-		out.append(String(item))
-	return out
 
 
 func _clamp_spawn_pos(pos: Vector3) -> Vector3:
@@ -307,16 +338,73 @@ func screen_to_world_xz(screen_pos: Vector2) -> Dictionary:
 	return {"ok": false, "pos": Vector3.ZERO}
 
 
+func _to_portal_specs() -> Array:
+	var out: Array = []
+	for a in anomalies:
+		if a == null or not is_instance_valid(a):
+			continue
+		if a.linked_portal == null or not is_instance_valid(a.linked_portal):
+			continue
+		if a.is_inside_tree() and a.linked_portal.is_inside_tree():
+			out.append(a)
+		else:
+			out.append({
+				"center": Vector3(a.center.x, 0.0, a.center.z),
+				"portal_radius": float(a.portal_radius),
+				"event_horizon_radius": float(a.event_horizon_radius),
+				"linked_portal": {
+					"center": Vector3(a.linked_portal.center.x, 0.0, a.linked_portal.center.z),
+					"portal_radius": float(a.linked_portal.portal_radius),
+					"event_horizon_radius": float(a.linked_portal.event_horizon_radius),
+				},
+			})
+	return out
+
+
+func _apply_wormhole_to_ship(ship: ShipActor, portal_specs: Array) -> void:
+	if ship == null or not is_instance_valid(ship) or ship.destroyed or portal_specs.is_empty():
+		return
+	var wp_res: Dictionary = GravityMath.try_wormhole_teleport(ship.position, ship.vel, portal_specs, ship.wormhole_cooldown)
+	if bool(wp_res.get("teleported", false)):
+		ship.position = wp_res["new_pos"]
+		ship.vel = wp_res["new_vel"]
+		ship.wormhole_cooldown = 1.2
+		sfx_event.emit("tractor_attach")
+
+
 func step_simulation(dt: float) -> void:
 	if not active or dt <= 0.0:
 		return
 
+	var pulsed_anomalies: Array = []
 	for a in anomalies:
 		if a != null and is_instance_valid(a):
-			a.step(dt)
+			var pulsed: bool = a.step(dt)
+			if pulsed:
+				pulsed_anomalies.append(a)
+
+	for pa in pulsed_anomalies:
+		if player_ship != null and not player_ship.destroyed:
+			var p_imp: Vector3 = GravityMath.compute_pulsar_pulse_impulse(player_ship.position, pa.center, pa.pulse_radius, pa.pulse_strength)
+			if p_imp.length_squared() > 1e-4:
+				player_ship.apply_pulsar_disruption(p_imp, 6.0)
+		for e in enemy_ships:
+			if e == null or not is_instance_valid(e) or e.destroyed:
+				continue
+			var e_imp: Vector3 = GravityMath.compute_pulsar_pulse_impulse(e.position, pa.center, pa.pulse_radius, pa.pulse_strength)
+			if e_imp.length_squared() > 1e-4:
+				e.apply_pulsar_disruption(e_imp, 6.0)
+		for p in projectiles:
+			var pr_imp: Vector3 = GravityMath.compute_pulsar_pulse_impulse(p["pos"], pa.center, pa.pulse_radius, pa.pulse_strength)
+			if pr_imp.length_squared() > 1e-4:
+				p["vel"] += pr_imp
+		sfx_event.emit("hit_module")
+
+	var portal_specs: Array = _to_portal_specs()
 
 	if player_ship != null and not player_ship.destroyed:
 		player_ship.step_physics(dt, anomalies, enemy_ships, pickups)
+		_apply_wormhole_to_ship(player_ship, portal_specs)
 		_apply_arena_leash(player_ship, dt)
 
 	var alive_enemies: Array[ShipActor] = []
@@ -327,11 +415,12 @@ func step_simulation(dt: float) -> void:
 		var targets: Array = [player_ship] if (player_ship != null and not player_ship.destroyed) else []
 		e.step_physics(dt, anomalies, targets, [])
 		if not e.destroyed and is_instance_valid(e):
+			_apply_wormhole_to_ship(e, portal_specs)
 			_apply_arena_leash(e, dt)
 			alive_enemies.append(e)
 	enemy_ships = alive_enemies
 
-	_step_projectiles(dt)
+	_step_projectiles(dt, portal_specs)
 	_step_splash_fx(dt)
 	_step_pickups(dt)
 
@@ -398,6 +487,8 @@ func _update_enemy_ai(enemy: ShipActor, dt: float) -> void:
 
 	# Anomaly core avoidance
 	for a in anomalies:
+		if float(a.gravity_strength) <= 0.0:
+			continue
 		var from_a := Vector3(enemy.position.x - a.center.x, 0.0, enemy.position.z - a.center.z)
 		var d_a: float = from_a.length()
 		var safe_r: float = float(a.event_horizon_radius) + 7.5
@@ -450,6 +541,7 @@ func _on_ship_fired_projectile(shooter: ShipActor, weapon_cfg: Dictionary, spawn
 		"remaining_pierce": pierce_count,
 		"hit_keys": {},
 		"siphon_on_hit": siphon_on_hit,
+		"wormhole_cooldown": 0.0,
 		"age": 0.0,
 		"max_age": 3.2,
 	})
@@ -505,7 +597,7 @@ func _create_projectile_mesh(mod_id: String, from_player: bool) -> MeshInstance3
 	return mi
 
 
-func _step_projectiles(dt: float) -> void:
+func _step_projectiles(dt: float, portal_specs: Array = []) -> void:
 	var grav_anomalies: Array = ShipActor._to_gravity_specs(anomalies)
 	var surviving: Array[Dictionary] = []
 	for p in projectiles:
@@ -518,12 +610,22 @@ func _step_projectiles(dt: float) -> void:
 				node.queue_free()
 			continue
 
+		var wp_cd: float = maxf(0.0, float(p.get("wormhole_cooldown", 0.0)) - dt)
 		var prev_pos: Vector3 = p["pos"]
 		var dilation: float = GravityMath.get_time_dilation(prev_pos, grav_anomalies)
 		var dt_local: float = dt * dilation
 		var next_vel: Vector3 = GravityMath.step_projectile_velocity(prev_pos, p["vel"], dt_local, grav_anomalies)
 		var next_pos: Vector3 = prev_pos + next_vel * dt_local
 		next_pos.y = 0.0
+
+		if not portal_specs.is_empty():
+			var wp_res: Dictionary = GravityMath.try_wormhole_teleport(next_pos, next_vel, portal_specs, wp_cd)
+			if bool(wp_res.get("teleported", false)):
+				var tp_pos: Vector3 = wp_res["new_pos"]
+				next_pos = tp_pos
+				prev_pos = tp_pos
+				next_vel = wp_res["new_vel"]
+				wp_cd = 0.35
 
 		if GravityMath.should_absorb_projectile(next_pos, grav_anomalies):
 			if node != null and is_instance_valid(node):
@@ -599,6 +701,7 @@ func _step_projectiles(dt: float) -> void:
 		p["vel"] = next_vel
 		p["remaining_pierce"] = remaining_pierce
 		p["hit_keys"] = hit_keys
+		p["wormhole_cooldown"] = wp_cd
 		if node != null and is_instance_valid(node):
 			node.position = next_pos
 			if next_vel.length_squared() > 1e-4:
@@ -757,12 +860,22 @@ func _on_ship_destroyed(ship: ShipActor, drop_module_id: String) -> void:
 	match ship.preset_id:
 		"fighter":
 			bounty = 18
+		"interceptor":
+			bounty = 22
+		"bomber_wing":
+			bounty = 26
+		"sniper_frigate", "shield_barge":
+			bounty = 28
 		"cruiser":
 			bounty = 30
 		"boss_carrier":
 			bounty = 60
 		"boss_dreadnought":
 			bounty = 100
+		"boss_singularity":
+			bounty = 130
+		"boss_leviathan":
+			bounty = 180
 	credits_earned.emit(bounty)
 
 	if not drop_module_id.is_empty():
@@ -776,6 +889,19 @@ func _on_ship_destroyed(ship: ShipActor, drop_module_id: String) -> void:
 
 func _on_ship_module_hot_attached(_ship: ShipActor, _module_id: String, _origin: Vector2i, _rotation: int) -> void:
 	pass
+
+
+func _on_boss_phase_changed(ship: ShipActor, new_phase: int) -> void:
+	if new_phase != 2 or ship == null or not is_instance_valid(ship) or ship.destroyed:
+		return
+	if ship.preset_id == "boss_singularity":
+		var anom_pos: Vector3 = _clamp_spawn_pos(ship.position + Vector3(14.0, 0.0, 0.0))
+		spawn_anomaly_typed("black_hole", anom_pos)
+		sfx_event.emit("attach")
+	elif ship.preset_id == "boss_leviathan":
+		spawn_enemy("interceptor", _clamp_spawn_pos(ship.position + Vector3(-10.0, 0.0, 4.0)), false)
+		spawn_enemy("interceptor", _clamp_spawn_pos(ship.position + Vector3(10.0, 0.0, 4.0)), false)
+		sfx_event.emit("boss_spawn")
 
 
 func _complete_sector() -> void:

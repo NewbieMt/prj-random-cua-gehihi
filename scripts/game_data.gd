@@ -16,10 +16,10 @@ const MODULES: Dictionary = {
 		"color": Color(0.20, 0.88, 1.00),
 		"model_path": "res://assets/models/mod_core.glb",
 		"stats": {
-			"hp": 120.0,
+			"hp": 160.0,
 			"mass": 12.0,
 			"energy_max": 40.0,
-			"energy_regen": 6.0,
+			"energy_regen": 10.0,
 			"thrust": 14.0,
 			"turn": 3.2,
 		},
@@ -33,12 +33,12 @@ const MODULES: Dictionary = {
 		"color": Color(1.00, 0.62, 0.22),
 		"model_path": "res://assets/models/mod_cannon.glb",
 		"stats": {
-			"hp": 35.0,
+			"hp": 55.0,
 			"mass": 6.0,
 			"dmg": 18.0,
 			"cooldown": 0.45,
-			"proj_speed": 34.0,
-			"energy_cost": 4.0,
+			"proj_speed": 48.0,
+			"energy_cost": 2.5,
 		},
 	},
 	"laser": {
@@ -235,10 +235,14 @@ static func get_sector(sector_id: String) -> Dictionary:
 static func create_player_starter_grid() -> ShipGrid:
 	var g := ShipGrid.new()
 	g.place_module("core", CORE_POS, 0, false)
-	g.place_module("cannon", Vector2i(3, 2), 0, true)
+	var cannon_uid: int = g.place_module("cannon", Vector2i(3, 2), 0, true)
+	if cannon_uid > 0:
+		g.modules[cannon_uid]["hp"] = 140.0
+		g.modules[cannon_uid]["max_hp"] = 140.0
 	g.place_module("engine", Vector2i(3, 4), 0, true)
 	g.place_module("armor", Vector2i(2, 3), 0, true)
 	g.place_module("armor", Vector2i(4, 3), 0, true)
+	g.recompute_stats()
 	return g
 
 
@@ -246,17 +250,23 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 	var g := ShipGrid.new()
 	match preset_id:
 		"scout":
-			g.place_module("core", CORE_POS, 0, false)
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 70.0
+			g.modules[c_uid]["max_hp"] = 70.0
 			g.place_module("cannon", Vector2i(3, 2), 0, true)
 			g.place_module("engine", Vector2i(3, 4), 0, true)
 		"fighter":
-			g.place_module("core", CORE_POS, 0, false)
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 95.0
+			g.modules[c_uid]["max_hp"] = 95.0
 			g.place_module("armor", Vector2i(3, 2), 0, true)
 			g.place_module("cannon", Vector2i(2, 3), 0, true)
 			g.place_module("cannon", Vector2i(4, 3), 0, true)
 			g.place_module("engine", Vector2i(3, 4), 0, true)
 		"cruiser":
-			g.place_module("core", CORE_POS, 0, false)
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 120.0
+			g.modules[c_uid]["max_hp"] = 120.0
 			g.place_module("armor", Vector2i(3, 2), 0, true)
 			g.place_module("armor", Vector2i(2, 3), 0, true)
 			g.place_module("armor", Vector2i(4, 3), 0, true)
@@ -266,7 +276,9 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 			g.place_module("heat_conduit", Vector2i(1, 4), 0, true)
 		"boss_carrier":
 			g.unlock_outer_ring()
-			g.place_module("core", CORE_POS, 0, false)
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 180.0
+			g.modules[c_uid]["max_hp"] = 180.0
 			g.place_module("armor", Vector2i(3, 2), 0, true)
 			g.place_module("armor", Vector2i(3, 1), 0, true)
 			g.place_module("armor", Vector2i(3, 4), 0, true)
@@ -280,7 +292,9 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 			g.place_module("engine", Vector2i(4, 4), 0, true)
 		"boss_dreadnought":
 			g.unlock_outer_ring()
-			g.place_module("core", CORE_POS, 0, false)
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 240.0
+			g.modules[c_uid]["max_hp"] = 240.0
 			g.place_module("armor", Vector2i(3, 2), 0, true)
 			g.place_module("armor", Vector2i(3, 1), 0, true)
 			g.place_module("reactor", Vector2i(1, 2), 0, true)
@@ -301,4 +315,5 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 			g.place_module("core", CORE_POS, 0, false)
 			g.place_module("cannon", Vector2i(3, 2), 0, true)
 			g.place_module("engine", Vector2i(3, 4), 0, true)
+	g.recompute_stats()
 	return g

@@ -263,9 +263,10 @@ func step_physics(dt: float, anomalies: Array, opposing_ships: Array = [], picku
 	elif is_touch_mode:
 		var auto_target: ShipActor = null
 		if _ctrl_fire_held:
-			auto_target = _find_front_hemisphere_target(opposing_ships)
+			auto_target = _find_touch_auto_target(opposing_ships)
 		if auto_target != null:
-			var to_t := Vector3(auto_target.position.x - position.x, 0.0, auto_target.position.z - position.z)
+			var lead_pos: Vector3 = _compute_lead_aim_pos(auto_target, position, _get_lead_proj_speed())
+			var to_t := Vector3(lead_pos.x - position.x, 0.0, lead_pos.z - position.z)
 			if to_t.length_squared() > 1e-4:
 				desired_dir = to_t.normalized()
 				has_desired = true
@@ -331,12 +332,59 @@ func _find_front_hemisphere_target(opposing_ships: Array) -> ShipActor:
 	return best
 
 
+func _find_touch_auto_target(opposing_ships: Array) -> ShipActor:
+	var fwd: Vector3 = get_forward_dir()
+	var best_front: ShipActor = null
+	var best_front_d_sq: float = INF
+	var best_any: ShipActor = null
+	var best_any_d_sq: float = INF
+	for s in opposing_ships:
+		if s == null or not (s is ShipActor) or s.destroyed:
+			continue
+		var delta := Vector3(s.position.x - position.x, 0.0, s.position.z - position.z)
+		var d_sq: float = delta.length_squared()
+		if d_sq < 1e-4:
+			continue
+		if d_sq < best_any_d_sq:
+			best_any_d_sq = d_sq
+			best_any = s
+		var dir: Vector3 = delta / sqrt(d_sq)
+		if fwd.dot(dir) >= 0.0 and d_sq < best_front_d_sq:
+			best_front_d_sq = d_sq
+			best_front = s
+	return best_front if best_front != null else best_any
+
+
+func _get_lead_proj_speed() -> float:
+	if grid == null:
+		return 48.0
+	var best_spd: float = 0.0
+	for w in grid.stats.get("weapon_configs", []):
+		best_spd = maxf(best_spd, float(w.get("proj_speed", 0.0)))
+	return best_spd if best_spd > 1.0 else 48.0
+
+
+func _compute_lead_aim_pos(target: ShipActor, from_pos: Vector3, proj_speed: float) -> Vector3:
+	var delta := Vector3(target.position.x - from_pos.x, 0.0, target.position.z - from_pos.z)
+	var dist: float = delta.length()
+	var t_lead: float = clampf(dist / maxf(proj_speed, 1.0), 0.0, 1.5)
+	return Vector3(
+		target.position.x + target.vel.x * t_lead,
+		0.0,
+		target.position.z + target.vel.z * t_lead
+	)
+
+
 func _try_fire_weapons(opposing_ships: Array) -> void:
 	if grid == null or destroyed:
 		return
 	var auto_target: ShipActor = null
 	if is_touch_mode:
-		auto_target = _find_front_hemisphere_target(opposing_ships)
+		auto_target = _find_touch_auto_target(opposing_ships)
+
+	var enemy_cd_factor: float = 1.0
+	if not is_player:
+		enemy_cd_factor = 1.85 if is_boss else 2.00
 
 	var weapon_configs: Array = grid.stats.get("weapon_configs", [])
 	for w in weapon_configs:
@@ -349,7 +397,7 @@ func _try_fire_weapons(opposing_ships: Array) -> void:
 			continue
 
 		energy -= cost
-		weapon_cooldowns[w_uid] = float(w["cooldown"])
+		weapon_cooldowns[w_uid] = float(w["cooldown"]) * enemy_cd_factor
 		firing_heat_timer = FIRING_HEAT_DURATION
 
 		var w_rot: int = int(w.get("rotation", 0))
@@ -364,7 +412,9 @@ func _try_fire_weapons(opposing_ships: Array) -> void:
 		var spawn_pos: Vector3 = get_module_world_pos(w_uid) + fire_dir * 0.9
 
 		if is_touch_mode and w_rot == 0 and auto_target != null:
-			var to_t := Vector3(auto_target.position.x - spawn_pos.x, 0.0, auto_target.position.z - spawn_pos.z)
+			var lead_spd: float = float(w.get("proj_speed", _get_lead_proj_speed()))
+			var lead_pos: Vector3 = _compute_lead_aim_pos(auto_target, spawn_pos, lead_spd)
+			var to_t := Vector3(lead_pos.x - spawn_pos.x, 0.0, lead_pos.z - spawn_pos.z)
 			if to_t.length_squared() > 1e-4:
 				var aim_t: Vector3 = to_t.normalized()
 				if get_forward_dir().dot(aim_t) >= 0.0:

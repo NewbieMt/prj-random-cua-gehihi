@@ -313,13 +313,13 @@ func step_simulation(dt: float) -> void:
 		_apply_arena_leash(player_ship, dt)
 
 	var alive_enemies: Array[ShipActor] = []
-	for e in enemy_ships:
+	for e in enemy_ships.duplicate():
 		if e == null or not is_instance_valid(e) or e.destroyed:
 			continue
 		_update_enemy_ai(e, dt)
 		var targets: Array = [player_ship] if (player_ship != null and not player_ship.destroyed) else []
 		e.step_physics(dt, anomalies, targets, [])
-		if not e.destroyed:
+		if not e.destroyed and is_instance_valid(e):
 			_apply_arena_leash(e, dt)
 			alive_enemies.append(e)
 	enemy_ships = alive_enemies
@@ -335,6 +335,12 @@ func step_simulation(dt: float) -> void:
 			if not _wave_pending:
 				_wave_pending = true
 				_wave_timer = WAVE_SPAWN_DELAY
+				if player_grid_ref != null:
+					for uid_key in player_grid_ref.modules:
+						var m: Dictionary = player_grid_ref.modules[uid_key]
+						if String(m["module_id"]) != "core":
+							m["hp"] = minf(float(m["max_hp"]), float(m["hp"]) + float(m["max_hp"]) * 0.30)
+					player_grid_ref.recompute_stats()
 				sfx_event.emit("wave_clear")
 			else:
 				_wave_timer -= dt
@@ -392,7 +398,8 @@ func _update_enemy_ai(enemy: ShipActor, dt: float) -> void:
 			move_3d += away * 1.8
 
 	if move_3d.length_squared() > 1e-4:
-		move_3d = move_3d.normalized()
+		var ai_throttle: float = 0.32 if enemy.is_boss else 0.30
+		move_3d = move_3d.normalized() * ai_throttle
 
 	var facing_dot: float = enemy.get_forward_dir().dot(dir_to_p)
 	var should_fire: bool = dist <= 38.0 and facing_dot >= 0.65
@@ -464,6 +471,8 @@ func _step_projectiles(dt: float) -> void:
 	var grav_anomalies: Array = ShipActor._to_gravity_specs(anomalies)
 	var surviving: Array[Dictionary] = []
 	for p in projectiles:
+		if not active:
+			break
 		var node: MeshInstance3D = p["node"]
 		var age: float = float(p["age"]) + dt
 		if age >= float(p["max_age"]):
@@ -504,6 +513,8 @@ func _step_projectiles(dt: float) -> void:
 			sfx_event.emit("hit_module")
 			if node != null and is_instance_valid(node):
 				node.queue_free()
+			if not active:
+				break
 			continue
 
 		p["age"] = age
@@ -515,7 +526,8 @@ func _step_projectiles(dt: float) -> void:
 				node.rotation.y = atan2(-next_vel.x, -next_vel.z)
 		surviving.append(p)
 
-	projectiles = surviving
+	if active:
+		projectiles = surviving
 
 
 func _step_pickups(dt: float) -> void:

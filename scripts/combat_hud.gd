@@ -16,6 +16,7 @@ var _top_bar: PanelContainer = null
 var _hp_label: Label = null
 var _shield_label: Label = null
 var _energy_label: Label = null
+var _dilation_label: Label = null
 var _credits_label: Label = null
 var _combos_label: Label = null
 var _wave_label: Label = null
@@ -180,6 +181,8 @@ func _build_ui() -> void:
 	_shield_label = _make_bar_label(bar_hbox, "SH 0/0", Color(0.32, 0.78, 1.0))
 	_shield_label.visible = false
 	_energy_label = _make_bar_label(bar_hbox, "EN 40/40", Color(0.35, 0.88, 1.0))
+	_dilation_label = _make_bar_label(bar_hbox, "TD x1.00", Color(0.65, 0.80, 1.0))
+	_dilation_label.visible = false
 	_credits_label = _make_bar_label(bar_hbox, "CR 100", Color(1.0, 0.85, 0.35))
 	_combos_label = _make_bar_label(bar_hbox, "CMB 0/0/0", Color(0.85, 0.72, 1.0))
 	_wave_label = _make_bar_label(bar_hbox, "W 1/3", Color(0.95, 0.97, 1.0))
@@ -544,16 +547,27 @@ func update_hud(combat_world: CombatWorld, credits: int, shield_hp: float = -1.0
 		var ht: int = int(p.grid.stats.get("combo_heat_engine_count", 0))
 		var res: int = int(p.grid.stats.get("combo_resonance_count", 0))
 		_combos_label.text = "CMB %d/%d/%d" % [ovr, ht, res]
+
+		var td: float = float(p.last_dilation)
+		if absf(td - 1.0) > 0.02:
+			_dilation_label.visible = true
+			_dilation_label.text = "TD x%.2f" % td
+			_dilation_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.32) if td > 1.0 else Color(0.58, 0.80, 1.0))
+		else:
+			_dilation_label.visible = false
 	else:
 		_hp_label.text = "HP 0/0"
 		_shield_label.visible = false
 		_energy_label.text = "EN 0/0"
+		_dilation_label.visible = false
 		_combos_label.text = "CMB 0/0/0"
 
 	var boss: ShipActor = combat_world.get_boss_ship()
 	if boss != null and is_instance_valid(boss) and not boss.destroyed:
 		_boss_label.visible = true
-		_boss_label.text = "BOSS %d/%d" % [int(round(boss.get_core_hp())), int(round(boss.get_core_max_hp()))]
+		var phase_val: Variant = boss.get("boss_phase")
+		var p_tag: String = " [P2]" if (phase_val != null and int(phase_val) >= 2) else ""
+		_boss_label.text = "BOSS %d/%d%s" % [int(round(boss.get_core_hp())), int(round(boss.get_core_max_hp())), p_tag]
 	else:
 		_boss_label.visible = false
 

@@ -5,6 +5,9 @@ const GRID_SIZE: int = 7
 const CORE_POS: Vector2i = Vector2i(3, 3)
 const CELL_SIZE: float = 1.0
 const BLACK_HOLE_MODEL_PATH: String = "res://assets/models/black_hole.glb"
+const PULSAR_MODEL_PATH: String = "res://assets/models/pulsar_core.glb"
+const TIME_VORTEX_MODEL_PATH: String = "res://assets/models/time_vortex.glb"
+const WORMHOLE_MODEL_PATH: String = "res://assets/models/wormhole_ring.glb"
 
 static func _make_inner_5x5_cells() -> Array[Vector2i]:
 	var cells: Array[Vector2i] = []
@@ -320,60 +323,132 @@ const SECTORS: Array[Dictionary] = [
 		"tier": 1,
 		"waves": 2,
 		"anomaly_count": 1,
+		"anomaly_type": "black_hole",
 		"boss_preset": "cruiser",
 		"reward_credits": 80,
 		"reward_modules": ["armor", "cannon"],
-		"map_pos": Vector2(0.18, 0.72),
+		"map_pos": Vector2(0.13, 0.78),
 	},
 	{
 		"id": "SEC-02",
-		"tier": 2,
+		"tier": 1,
 		"waves": 2,
 		"anomaly_count": 1,
+		"anomaly_type": "time_vortex",
 		"boss_preset": "cruiser",
 		"reward_credits": 110,
 		"reward_modules": ["engine", "heat_conduit"],
-		"map_pos": Vector2(0.32, 0.34),
+		"map_pos": Vector2(0.15, 0.48),
 	},
 	{
 		"id": "SEC-03",
-		"tier": 3,
+		"tier": 1,
 		"waves": 2,
-		"anomaly_count": 2,
+		"anomaly_count": 1,
+		"anomaly_type": "pulsar",
 		"boss_preset": "boss_carrier",
-		"reward_credits": 150,
+		"reward_credits": 140,
 		"reward_modules": ["reactor", "laser"],
-		"map_pos": Vector2(0.47, 0.66),
+		"map_pos": Vector2(0.13, 0.18),
 	},
 	{
 		"id": "SEC-04",
-		"tier": 4,
-		"waves": 3,
+		"tier": 1,
+		"waves": 2,
 		"anomaly_count": 2,
+		"anomaly_type": "wormhole_pair",
 		"boss_preset": "boss_carrier",
-		"reward_credits": 190,
+		"reward_credits": 170,
 		"reward_modules": ["capacitor", "tractor"],
-		"map_pos": Vector2(0.60, 0.28),
+		"map_pos": Vector2(0.37, 0.24),
 	},
 	{
 		"id": "SEC-05",
-		"tier": 5,
+		"tier": 2,
 		"waves": 3,
 		"anomaly_count": 2,
+		"anomaly_type": "binary_black_hole",
 		"boss_preset": "boss_carrier",
-		"reward_credits": 240,
-		"reward_modules": ["reactor", "laser"],
-		"map_pos": Vector2(0.73, 0.62),
+		"reward_credits": 200,
+		"reward_modules": ["shield_gen", "flux_coil"],
+		"map_pos": Vector2(0.39, 0.54),
 	},
 	{
 		"id": "SEC-06",
-		"tier": 6,
+		"tier": 2,
 		"waves": 3,
-		"anomaly_count": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "pulsar",
 		"boss_preset": "boss_dreadnought",
-		"reward_credits": 350,
-		"reward_modules": ["capacitor", "reactor", "laser"],
-		"map_pos": Vector2(0.84, 0.36),
+		"reward_credits": 230,
+		"reward_modules": ["plasma_mortar", "reactor"],
+		"map_pos": Vector2(0.37, 0.82),
+	},
+	{
+		"id": "SEC-07",
+		"tier": 2,
+		"waves": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "time_vortex",
+		"boss_preset": "boss_singularity",
+		"reward_credits": 260,
+		"reward_modules": ["railgun", "flux_coil"],
+		"map_pos": Vector2(0.61, 0.76),
+	},
+	{
+		"id": "SEC-08",
+		"tier": 2,
+		"waves": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "wormhole_pair",
+		"boss_preset": "boss_singularity",
+		"reward_credits": 290,
+		"reward_modules": ["shield_gen", "plasma_mortar"],
+		"map_pos": Vector2(0.63, 0.44),
+	},
+	{
+		"id": "SEC-09",
+		"tier": 3,
+		"waves": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "binary_black_hole",
+		"boss_preset": "boss_singularity",
+		"reward_credits": 330,
+		"reward_modules": ["railgun", "capacitor"],
+		"map_pos": Vector2(0.61, 0.16),
+	},
+	{
+		"id": "SEC-10",
+		"tier": 3,
+		"waves": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "pulsar",
+		"boss_preset": "boss_leviathan",
+		"reward_credits": 370,
+		"reward_modules": ["shield_gen", "railgun"],
+		"map_pos": Vector2(0.85, 0.22),
+	},
+	{
+		"id": "SEC-11",
+		"tier": 3,
+		"waves": 3,
+		"anomaly_count": 2,
+		"anomaly_type": "wormhole_pair",
+		"boss_preset": "boss_leviathan",
+		"reward_credits": 410,
+		"reward_modules": ["plasma_mortar", "reactor", "flux_coil"],
+		"map_pos": Vector2(0.87, 0.52),
+	},
+	{
+		"id": "SEC-12",
+		"tier": 3,
+		"waves": 4,
+		"anomaly_count": 3,
+		"anomaly_type": "mixed",
+		"boss_preset": "boss_leviathan",
+		"reward_credits": 500,
+		"reward_modules": ["railgun", "shield_gen", "capacitor"],
+		"map_pos": Vector2(0.85, 0.82),
 	},
 ]
 
@@ -452,6 +527,43 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 			g.place_module("cannon", Vector2i(4, 2), 0, true)
 			g.place_module("engine", Vector2i(3, 4), 0, true)
 			g.place_module("heat_conduit", Vector2i(1, 4), 0, true)
+		"interceptor":
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 90.0
+			g.modules[c_uid]["max_hp"] = 90.0
+			g.place_module("armor", Vector2i(3, 2), 0, true)
+			g.place_module("laser", Vector2i(2, 3), 0, true)
+			g.place_module("laser", Vector2i(4, 3), 0, true)
+			g.place_module("engine", Vector2i(3, 4), 0, true)
+			g.place_module("heat_conduit", Vector2i(1, 4), 0, true)
+		"sniper_frigate":
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 115.0
+			g.modules[c_uid]["max_hp"] = 115.0
+			g.place_module("railgun", Vector2i(2, 3), 0, true)
+			g.place_module("armor", Vector2i(3, 2), 0, true)
+			g.place_module("armor", Vector2i(1, 3), 0, true)
+			g.place_module("reactor", Vector2i(4, 2), 0, true)
+			g.place_module("engine", Vector2i(3, 4), 0, true)
+		"shield_barge":
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 125.0
+			g.modules[c_uid]["max_hp"] = 125.0
+			g.place_module("shield_gen", Vector2i(2, 2), 0, true)
+			g.place_module("flux_coil", Vector2i(2, 3), 0, true)
+			g.place_module("cannon", Vector2i(4, 3), 0, true)
+			g.place_module("armor", Vector2i(3, 1), 0, true)
+			g.place_module("armor", Vector2i(2, 1), 0, true)
+			g.place_module("engine", Vector2i(3, 4), 0, true)
+		"bomber_wing":
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 110.0
+			g.modules[c_uid]["max_hp"] = 110.0
+			g.place_module("capacitor", Vector2i(2, 2), 0, true)
+			g.place_module("plasma_mortar", Vector2i(1, 2), 0, true)
+			g.place_module("cannon", Vector2i(4, 2), 0, true)
+			g.place_module("armor", Vector2i(4, 3), 0, true)
+			g.place_module("engine", Vector2i(3, 4), 0, true)
 		"boss_carrier":
 			g.unlock_outer_ring()
 			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
@@ -489,9 +601,85 @@ static func create_enemy_grid(preset_id: String) -> ShipGrid:
 			g.place_module("engine", Vector2i(4, 5), 0, true)
 			g.place_module("armor", Vector2i(0, 4), 0, true)
 			g.place_module("armor", Vector2i(6, 4), 0, true)
+		"boss_singularity":
+			g.unlock_outer_ring()
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 300.0
+			g.modules[c_uid]["max_hp"] = 300.0
+			g.place_module("railgun", Vector2i(3, 2), 0, true)
+			g.place_module("flux_coil", Vector2i(2, 3), 0, true)
+			g.place_module("flux_coil", Vector2i(4, 3), 0, true)
+			g.place_module("shield_gen", Vector2i(1, 2), 0, true)
+			g.place_module("shield_gen", Vector2i(4, 2), 0, true)
+			g.place_module("reactor", Vector2i(1, 4), 0, true)
+			g.place_module("reactor", Vector2i(4, 4), 0, true)
+			g.place_module("plasma_mortar", Vector2i(1, 1), 0, true)
+			g.place_module("plasma_mortar", Vector2i(5, 1), 0, true)
+			g.place_module("armor", Vector2i(2, 1), 0, true)
+			g.place_module("armor", Vector2i(4, 1), 0, true)
+			g.place_module("engine", Vector2i(3, 4), 0, true)
+			g.place_module("engine", Vector2i(0, 4), 0, true)
+			g.place_module("engine", Vector2i(6, 4), 0, true)
+			g.place_module("armor", Vector2i(0, 3), 0, true)
+			g.place_module("armor", Vector2i(6, 3), 0, true)
+		"boss_leviathan":
+			g.unlock_outer_ring()
+			var c_uid: int = g.place_module("core", CORE_POS, 0, false)
+			g.modules[c_uid]["hp"] = 380.0
+			g.modules[c_uid]["max_hp"] = 380.0
+			g.place_module("railgun", Vector2i(3, 2), 0, true)
+			g.place_module("shield_gen", Vector2i(1, 2), 0, true)
+			g.place_module("shield_gen", Vector2i(4, 2), 0, true)
+			g.place_module("plasma_mortar", Vector2i(2, 1), 0, true)
+			g.place_module("plasma_mortar", Vector2i(4, 1), 0, true)
+			g.place_module("laser", Vector2i(1, 1), 0, true)
+			g.place_module("laser", Vector2i(5, 1), 0, true)
+			g.place_module("flux_coil", Vector2i(1, 3), 0, true)
+			g.place_module("flux_coil", Vector2i(4, 3), 0, true)
+			g.place_module("laser", Vector2i(2, 4), 0, true)
+			g.place_module("laser", Vector2i(5, 4), 0, true)
+			g.place_module("capacitor", Vector2i(3, 4), 0, true)
+			g.place_module("reactor", Vector2i(0, 4), 0, true)
+			g.place_module("reactor", Vector2i(5, 5), 0, true)
+			g.place_module("engine", Vector2i(2, 5), 0, true)
+			g.place_module("engine", Vector2i(4, 5), 0, true)
+			g.place_module("armor", Vector2i(0, 2), 0, true)
+			g.place_module("armor", Vector2i(0, 3), 0, true)
+			g.place_module("armor", Vector2i(6, 2), 0, true)
+			g.place_module("armor", Vector2i(6, 3), 0, true)
+			g.place_module("armor", Vector2i(3, 6), 0, true)
 		_:
 			g.place_module("core", CORE_POS, 0, false)
 			g.place_module("cannon", Vector2i(3, 2), 0, true)
 			g.place_module("engine", Vector2i(3, 4), 0, true)
 	g.recompute_stats()
 	return g
+
+
+static func get_wave_enemy_presets(sector_id: String, wave_num: int) -> Array[String]:
+	if sector_id == "SEC-01":
+		return ["scout", "scout"] if wave_num <= 1 else ["scout", "fighter"]
+	var sec: Dictionary = get_sector(sector_id)
+	var tier: int = int(sec.get("tier", 1))
+	if tier <= 1:
+		match sector_id:
+			"SEC-02":
+				return ["scout", "fighter"] if wave_num <= 1 else ["fighter", "interceptor"]
+			"SEC-03":
+				return ["scout", "interceptor"] if wave_num <= 1 else ["fighter", "shield_barge"]
+			_:
+				return ["fighter", "interceptor"] if wave_num <= 1 else ["bomber_wing", "fighter"]
+	elif tier == 2:
+		if wave_num <= 1:
+			return ["fighter", "interceptor", "scout"]
+		elif wave_num == 2:
+			return ["interceptor", "shield_barge", "bomber_wing"]
+		else:
+			return ["sniper_frigate", "cruiser", "interceptor"]
+	else:
+		if wave_num <= 1:
+			return ["interceptor", "shield_barge", "bomber_wing"]
+		elif wave_num == 2:
+			return ["sniper_frigate", "cruiser", "shield_barge"]
+		else:
+			return ["sniper_frigate", "bomber_wing", "cruiser", "interceptor"]

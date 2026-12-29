@@ -154,19 +154,24 @@ func _verify_galaxy_ui(label: String, gui: GalaxyUI, safe_bounds: Rect2) -> void
 
 	var sec_rects: Array[Rect2] = []
 	var all_sec_ok: bool = true
+	var bad_sec_detail: String = ""
 	for sec in GameData.SECTORS:
-		var btn: Button = gui.get_sector_button(String(sec["id"]))
-		var r: Rect2 = btn.get_global_rect()
-		if r.size.x < 20.0 or r.size.y < 20.0 or not _rect_inside(r, safe_bounds) or not _rect_inside(r, map_r):
+		var sid: String = String(sec["id"])
+		var btn: Button = gui.get_sector_button(sid)
+		var r: Rect2 = btn.get_global_rect() if btn != null else Rect2()
+		if btn == null or r.size.x < 20.0 or r.size.y < 20.0 or not _rect_inside(r, safe_bounds) or not _rect_inside(r, map_r):
 			all_sec_ok = false
+			bad_sec_detail = "%s rect=%s map=%s" % [sid, r, map_r]
 		sec_rects.append(r)
 	var sec_overlap: bool = false
 	for i in range(sec_rects.size()):
 		for j in range(i + 1, sec_rects.size()):
 			if _rects_overlap(sec_rects[i], sec_rects[j]):
 				sec_overlap = true
-	_check(all_sec_ok and not sec_overlap,
-		"%s [GalaxyUI]: 6 sector nodes >= 20px, inside safe area, zero overlap" % label)
+				bad_sec_detail = "overlap %d vs %d (%s vs %s)" % [i, j, sec_rects[i], sec_rects[j]]
+	_check(sec_rects.size() == 12 and all_sec_ok and not sec_overlap,
+		"%s [GalaxyUI]: %d sector nodes >= 20px, inside safe area, zero overlap" % [label, GameData.SECTORS.size()],
+		bad_sec_detail)
 
 	var hangar_btn: Button = gui.get_hangar_button()
 	var launch_btn: Button = gui.get_launch_button()

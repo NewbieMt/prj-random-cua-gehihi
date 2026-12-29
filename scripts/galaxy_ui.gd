@@ -5,7 +5,7 @@ signal sector_selected(sector_id: String)
 signal open_hangar_requested()
 signal launch_sector_requested(sector_id: String)
 
-const NODE_SIZE: Vector2 = Vector2(92.0, 44.0)
+const NODE_SIZE: Vector2 = Vector2(76.0, 38.0)
 
 var _built: bool = false
 var _selected_sector_id: String = "SEC-01"
@@ -21,6 +21,7 @@ var _detail_title: Label = null
 var _tier_val: Label = null
 var _waves_val: Label = null
 var _anomalies_val: Label = null
+var _anomaly_type_val: Label = null
 var _boss_val: Label = null
 var _reward_val: Label = null
 var _cleared_val: Label = null
@@ -88,7 +89,7 @@ func _build_ui() -> void:
 	header_hbox.add_child(header_spacer)
 
 	_cleared_label = Label.new()
-	_cleared_label.text = "CLEARED: 0/6"
+	_cleared_label.text = "CLEARED: 0/%d" % GameData.SECTORS.size()
 	_cleared_label.add_theme_font_size_override("font_size", 15)
 	_cleared_label.add_theme_color_override("font_color", Color(0.75, 0.95, 0.78))
 	header_hbox.add_child(_cleared_label)
@@ -128,9 +129,10 @@ func _build_ui() -> void:
 		var btn := Button.new()
 		btn.name = "Node_" + sid
 		btn.size = NODE_SIZE
-		btn.custom_minimum_size = NODE_SIZE
+		btn.custom_minimum_size = Vector2(54.0, 26.0)
 		btn.focus_mode = Control.FOCUS_NONE
-		btn.add_theme_font_size_override("font_size", 13)
+		btn.clip_text = true
+		btn.add_theme_font_size_override("font_size", 11)
 		btn.pressed.connect(func() -> void:
 			_on_sector_clicked(sid)
 		)
@@ -172,6 +174,7 @@ func _build_ui() -> void:
 	_tier_val = _add_stat_row(detail_vbox, "TIER")
 	_waves_val = _add_stat_row(detail_vbox, "WAVES")
 	_anomalies_val = _add_stat_row(detail_vbox, "ANOMALIES")
+	_anomaly_type_val = _add_stat_row(detail_vbox, "ANOMALY")
 	_boss_val = _add_stat_row(detail_vbox, "BOSS")
 	_reward_val = _add_stat_row(detail_vbox, "REWARD")
 	_cleared_val = _add_stat_row(detail_vbox, "CLEARED")
@@ -252,11 +255,26 @@ func _refresh() -> void:
 			cleared_count += 1
 		var btn: Button = _sector_buttons.get(sid)
 		if btn != null:
+			var tier: int = int(sec.get("tier", 1))
+			var tier_col: Color = _get_tier_color(tier)
 			var is_sel: bool = (sid == _selected_sector_id)
-			var status_tag: String = "CLR" if is_cleared else ("T%d" % int(sec["tier"]))
+			var status_tag: String = "CLR" if is_cleared else ("T%d" % tier)
 			btn.text = "%s\n[%s]" % [sid, status_tag]
-			var bg := Color(0.10, 0.28, 0.42, 0.94) if is_sel else Color(0.06, 0.11, 0.20, 0.88)
-			var border := Color(0.35, 0.95, 1.0, 1.0) if is_sel else (Color(0.35, 0.88, 0.55, 0.85) if is_cleared else Color(0.25, 0.45, 0.68, 0.75))
+			var bg: Color
+			var border: Color
+			if is_sel:
+				bg = tier_col * 0.42
+				bg.a = 0.96
+				border = Color(0.92, 0.98, 1.0, 1.0)
+			elif is_cleared:
+				bg = Color(0.06, 0.16, 0.14, 0.90)
+				border = tier_col
+				border.a = 0.90
+			else:
+				bg = Color(0.05, 0.09, 0.16, 0.90)
+				border = tier_col
+				border.a = 0.78
+			btn.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0) if is_sel else tier_col.lightened(0.35))
 			_apply_button_style(btn, bg, border)
 
 	_cleared_label.text = "CLEARED: %d/%d" % [cleared_count, GameData.SECTORS.size()]
@@ -266,11 +284,16 @@ func _refresh() -> void:
 		sel_sec = GameData.SECTORS[0]
 		_selected_sector_id = String(sel_sec["id"])
 
+	var sel_tier: int = int(sel_sec.get("tier", 1))
+	var sel_tier_col: Color = _get_tier_color(sel_tier)
 	var sel_cleared: bool = bool(_cleared_sectors.get(_selected_sector_id, false))
 	_detail_title.text = _selected_sector_id
-	_tier_val.text = str(int(sel_sec.get("tier", 1)))
+	_detail_title.add_theme_color_override("font_color", sel_tier_col.lightened(0.25))
+	_tier_val.text = str(sel_tier)
+	_tier_val.add_theme_color_override("font_color", sel_tier_col.lightened(0.2))
 	_waves_val.text = "%d + BOSS" % int(sel_sec.get("waves", 2))
 	_anomalies_val.text = str(int(sel_sec.get("anomaly_count", 1)))
+	_anomaly_type_val.text = _format_anomaly_type(String(sel_sec.get("anomaly_type", "black_hole")))
 	_boss_val.text = _format_boss_name(String(sel_sec.get("boss_preset", "cruiser")))
 	var mod_count: int = (sel_sec.get("reward_modules", []) as Array).size()
 	_reward_val.text = "%d CR +%d MOD" % [int(sel_sec.get("reward_credits", 0)), mod_count]
@@ -280,14 +303,46 @@ func _refresh() -> void:
 	_layout_sector_nodes()
 
 
+func _get_tier_color(tier: int) -> Color:
+	match tier:
+		1:
+			return Color(0.25, 0.86, 1.0)
+		2:
+			return Color(1.0, 0.72, 0.24)
+		_:
+			return Color(0.95, 0.34, 0.88)
+
+
+func _format_anomaly_type(anomaly_type: String) -> String:
+	match anomaly_type:
+		"black_hole":
+			return "BLACK HOLE"
+		"binary_black_hole":
+			return "BINARY WELL"
+		"pulsar":
+			return "PULSAR"
+		"time_vortex":
+			return "TIME VORTEX"
+		"wormhole_pair":
+			return "WORMHOLE"
+		"mixed":
+			return "MIXED"
+		_:
+			return anomaly_type.replace("_", " ").to_upper()
+
+
 func _format_boss_name(preset: String) -> String:
 	match preset:
 		"boss_carrier":
 			return "CARRIER"
 		"boss_dreadnought":
 			return "DREADNOUGHT"
+		"boss_singularity":
+			return "SINGULARITY"
+		"boss_leviathan":
+			return "LEVIATHAN"
 		_:
-			return preset.to_upper()
+			return preset.replace("boss_", "").replace("_", " ").to_upper()
 
 
 func _layout_sector_nodes() -> void:
@@ -323,7 +378,9 @@ func _on_map_area_draw() -> void:
 			continue
 		var center: Vector2 = btn.position + btn.size * 0.5
 		if has_prev:
-			_map_area.draw_line(prev_center, center, Color(0.25, 0.58, 0.85, 0.45), 2.0, true)
+			var seg_col: Color = _get_tier_color(int(sec.get("tier", 1)))
+			seg_col.a = 0.45
+			_map_area.draw_line(prev_center, center, seg_col, 2.0, true)
 		prev_center = center
 		has_prev = true
 

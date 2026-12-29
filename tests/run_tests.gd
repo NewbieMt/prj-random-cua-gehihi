@@ -5,13 +5,14 @@ var _failed: int = 0
 
 
 func _initialize() -> void:
-	print("=== Event Horizon 2.5D M2 + M3 Headless Test Suite ===")
+	print("=== Event Horizon 2.5D Full Headless Test Suite (M2 + M3 + M4) ===")
 	_test_polyomino_rotation_and_placement()
 	_test_removal_detach_slots_and_snapshot()
 	_test_living_grid_combos()
 	_test_gravity_math()
 	_test_game_data_and_mesh_builder()
 	await _run_m3_integration_tests()
+	await _run_m4_e2e_tests()
 	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -748,3 +749,230 @@ func _test_m3_waves_boss_clear_and_defeat_revert(world: CombatWorld) -> void:
 	_check(revert_grid.modules.size() == snap_count,
 		"M3 player defeat reverts mid-combat hot-attached module to pre-combat snapshot",
 		"expected %d, got %d" % [snap_count, revert_grid.modules.size()])
+
+
+func _run_m4_e2e_tests() -> void:
+	print("--- M4 End-to-End Loop & Multi-Touch Tests ---")
+	var sv := SubViewport.new()
+	sv.size = Vector2i(1280, 720)
+	sv.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	get_root().add_child(sv)
+
+	var main_scene: PackedScene = ResourceLoader.load("res://scenes/main.tscn") as PackedScene
+	var main_node: Main = main_scene.instantiate() as Main
+	sv.add_child(main_node)
+	await process_frame
+
+	# 1. Initial Galaxy mode + Hangar BGM looping
+	_check(main_node.mode == Main.Mode.GALAXY and main_node.galaxy_ui.visible,
+		"M4 main starts in GALAXY mode")
+	var bgm_hangar := main_node.bgm_player.stream
+	_check(bgm_hangar != null and bgm_hangar.resource_path == Main.BGM_HANGAR_PATH and bgm_hangar is AudioStreamMP3 and (bgm_hangar as AudioStreamMP3).loop,
+		"M4 Galaxy loads bgm_hangar.mp3 with loop == true")
+
+	# 2. Galaxy -> Hangar -> Buy & Place module -> Live stats & combo update
+	main_node.galaxy_ui.get_sector_button("SEC-01").pressed.emit()
+	main_node.galaxy_ui.get_hangar_button().pressed.emit()
+	await process_frame
+	_check(main_node.mode == Main.Mode.HANGAR and main_node.hangar_ui.visible and not main_node.galaxy_ui.visible,
+		"M4 transitions GALAXY -> HANGAR")
+	_check(main_node.bgm_player.stream != null and main_node.bgm_player.stream.resource_path == Main.BGM_HANGAR_PATH and (main_node.bgm_player.stream as AudioStreamMP3).loop,
+		"M4 Hangar preserves looping bgm_hangar.mp3")
+
+	var pre_credits: int = main_node.credits
+	var pre_dps: float = float(main_node.player_grid.stats["total_dps"])
+	main_node.hangar_ui.get_buy_button("heat_conduit").pressed.emit()
+	_check(main_node.credits == pre_credits - 35 and int(main_node.inventory.get("heat_conduit", 0)) == 1,
+		"M4 Hangar shop buys heat_conduit and deducts 35 credits")
+	_check(main_node.hangar_ui.selected_module_id == "heat_conduit",
+		"M4 Hangar auto-selects newly bought heat_conduit")
+
+	var placed_hc: bool = main_node.hangar_ui.try_place_at(Vector2i(4, 4))
+	_check(placed_hc and int(main_node.inventory.get("heat_conduit", 0)) == 0,
+		"M4 Hangar places heat_conduit adjacent to engine and decrements inventory")
+	_check(int(main_node.player_grid.stats["combo_heat_engine_count"]) == 1 and float(main_node.player_grid.stats["firing_thrust_bonus"]) > 0.0,
+		"M4 Hangar placement updates live Heat-Boost combo & firing_thrust_bonus")
+
+	main_node.hangar_ui.select_module("cannon")
+	var placed_can: bool = main_node.hangar_ui.try_place_at(Vector2i(4, 2))
+	_check(placed_can and float(main_node.player_grid.stats["total_dps"]) > pre_dps,
+		"M4 Hangar placing inventory cannon increases live total_dps")
+
+	# 2b. Regression: Hangar drag-and-drop + ignore DEVICE_ID_EMULATION mouse event after touch
+	main_node.hangar_ui.get_buy_button("armor").pressed.emit()
+	var drag_data: Variant = main_node.hangar_ui._get_inventory_drag_data("armor", Vector2.ZERO)
+	_check(drag_data is Dictionary and drag_data.get("module_id", "") == "armor",
+		"M4 regression: _get_inventory_drag_data returns payload for owned armor")
+	_check(main_node.hangar_ui._get_inventory_drag_data("laser", Vector2.ZERO) == null,
+		"M4 regression: _get_inventory_drag_data returns null for unowned module")
+	_check(not main_node.hangar_ui._can_drop_on_cell(Vector2i(3, 3), drag_data),
+		"M4 regression: _can_drop_on_cell rejects occupied core")
+	_check(main_node.hangar_ui._can_drop_on_cell(Vector2i(2, 2), drag_data),
+		"M4 regression: _can_drop_on_cell accepts valid adjacent cell (2,2)")
+	var pre_drop_mods: int = main_node.player_grid.modules.size()
+	var pre_drop_armor: int = int(main_node.inventory.get("armor", 0))
+	main_node.hangar_ui._drop_on_cell(Vector2i(2, 2), drag_data)
+	_check(main_node.player_grid.modules.size() == pre_drop_mods + 1 and int(main_node.inventory.get("armor", 0)) == pre_drop_armor - 1,
+		"M4 regression: _drop_on_cell places armor at (2,2) and decrements inventory")
+
+	# Single tap + emulated mouse event on Cell(2,4) must NOT double-place or double-error
+	main_node.hangar_ui.select_module("armor")
+	var cell_2_4: Button = main_node.hangar_ui.get_cell_button(Vector2i(2, 4))
+	var tap_ev := InputEventScreenTouch.new()
+	tap_ev.index = 0
+	tap_ev.pressed = true
+	tap_ev.position = Vector2(10.0, 10.0)
+	cell_2_4.gui_input.emit(tap_ev)
+	var emu_mb := InputEventMouseButton.new()
+	emu_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_mb.pressed = true
+	emu_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_mb.position = Vector2(10.0, 10.0)
+	cell_2_4.gui_input.emit(emu_mb)
+	var feedback_text: String = main_node.hangar_ui._feedback_label.text
+	_check(main_node.player_grid.modules.size() == pre_drop_mods + 2 and int(main_node.inventory.get("armor", 0)) == pre_drop_armor - 2 and feedback_text == "PLACED ARMOR",
+		"M4 regression: Hangar ignores DEVICE_ID_EMULATION mouse event after touch (no double-place/error)",
+		"mods=%d inv=%d fb=%s" % [main_node.player_grid.modules.size(), int(main_node.inventory.get("armor", 0)), feedback_text])
+
+	# 3. Launch Combat -> BGM switches to bgm_combat.mp3 with loop == true
+	main_node.hangar_ui.get_launch_button().pressed.emit()
+	await process_frame
+	_check(main_node.mode == Main.Mode.COMBAT and main_node.combat_hud.visible and main_node.combat_world.active,
+		"M4 Hangar LAUNCH transitions into active COMBAT")
+	var bgm_combat := main_node.bgm_player.stream
+	_check(bgm_combat != null and bgm_combat.resource_path == Main.BGM_COMBAT_PATH and bgm_combat is AudioStreamMP3 and (bgm_combat as AudioStreamMP3).loop,
+		"M4 Combat loads bgm_combat.mp3 with loop == true")
+
+	# 4. Multi-touch simultaneous joystick (0), fire (1), tractor (2)
+	main_node.combat_world.set_physics_process(false)
+	main_node.combat_hud.set_touch_controls_enabled(true)
+	await process_frame
+
+	var joy_rect: Rect2 = main_node.combat_hud.get_virtual_joystick().get_global_rect()
+	var fire_rect: Rect2 = main_node.combat_hud.get_fire_pad().get_global_rect()
+	var tractor_rect: Rect2 = main_node.combat_hud.get_tractor_pad().get_global_rect()
+	var joy_center: Vector2 = joy_rect.position + joy_rect.size * 0.5
+	var fire_center: Vector2 = fire_rect.position + fire_rect.size * 0.5
+	var tractor_center: Vector2 = tractor_rect.position + tractor_rect.size * 0.5
+
+	var ev_j_down := InputEventScreenTouch.new()
+	ev_j_down.index = 0
+	ev_j_down.pressed = true
+	ev_j_down.position = joy_center
+	sv.push_input(ev_j_down)
+
+	var ev_j_drag := InputEventScreenDrag.new()
+	ev_j_drag.index = 0
+	ev_j_drag.position = joy_center + Vector2(36.0, -24.0)
+	sv.push_input(ev_j_drag)
+
+	var ev_f_down := InputEventScreenTouch.new()
+	ev_f_down.index = 1
+	ev_f_down.pressed = true
+	ev_f_down.position = fire_center
+	sv.push_input(ev_f_down)
+
+	var ev_t_down := InputEventScreenTouch.new()
+	ev_t_down.index = 2
+	ev_t_down.pressed = true
+	ev_t_down.position = tractor_center
+	sv.push_input(ev_t_down)
+
+	await process_frame
+	var ctrl: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(ctrl["touch_mode"] == true, "M4 CombatHUD control_state reports touch_mode == true")
+	_check(ctrl["move_vec"].x > 0.2 and ctrl["move_vec"].y < -0.1,
+		"M4 multi-touch index=0 joystick drag produces valid move_vec", str(ctrl["move_vec"]))
+	_check(ctrl["fire_held"] == true and ctrl["tractor_held"] == true,
+		"M4 multi-touch index=1 fire + index=2 tractor active simultaneously")
+
+	# Release only fire (index=1); joystick + tractor remain held
+	var ev_f_up := InputEventScreenTouch.new()
+	ev_f_up.index = 1
+	ev_f_up.pressed = false
+	ev_f_up.position = fire_center
+	sv.push_input(ev_f_up)
+	await process_frame
+	var ctrl2: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(not ctrl2["fire_held"] and ctrl2["tractor_held"] and ctrl2["move_vec"].length() > 0.3,
+		"M4 releasing index=1 fire preserves index=0 joystick and index=2 tractor")
+
+	for rel_idx in [0, 2]:
+		var ev_up := InputEventScreenTouch.new()
+		ev_up.index = rel_idx
+		ev_up.pressed = false
+		ev_up.position = joy_center if rel_idx == 0 else tractor_center
+		sv.push_input(ev_up)
+	await process_frame
+
+	# 4b. Regression: CombatHUD ignores InputEventMouseButton/Motion with DEVICE_ID_EMULATION
+	var emu_fire_mb := InputEventMouseButton.new()
+	emu_fire_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_fire_mb.pressed = true
+	emu_fire_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_fire_mb.position = fire_center
+	sv.push_input(emu_fire_mb)
+	var emu_joy_mb := InputEventMouseButton.new()
+	emu_joy_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_joy_mb.pressed = true
+	emu_joy_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_joy_mb.position = joy_center
+	sv.push_input(emu_joy_mb)
+	var emu_joy_mm := InputEventMouseMotion.new()
+	emu_joy_mm.device = InputEvent.DEVICE_ID_EMULATION
+	emu_joy_mm.position = joy_center + Vector2(36.0, 0.0)
+	sv.push_input(emu_joy_mm)
+	await process_frame
+	var ctrl_emu: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(not ctrl_emu["fire_held"] and ctrl_emu["move_vec"] == Vector2.ZERO,
+		"M4 regression: CombatHUD ignores DEVICE_ID_EMULATION mouse button/motion")
+
+	# 5. Hot-attach mid-combat, clear sector, verify ResultOverlay locks Abort & _on_combat_abort preserves hot-attach
+	var pre_hot_mods: int = main_node.player_grid.modules.size()
+	main_node.combat_world.spawn_salvage("armor", main_node.combat_world.player_ship.position + Vector3(0.0, 0.0, -1.2), Vector3.ZERO)
+	main_node.combat_world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	main_node.combat_world.step_simulation(0.05)
+	_check(main_node.player_grid.modules.size() == pre_hot_mods + 1,
+		"M4 hot-attached mid-combat salvage before sector clear")
+
+	var pre_clear_credits: int = main_node.credits
+	var pre_armor: int = int(main_node.inventory.get("armor", 0))
+	var pre_cannon: int = int(main_node.inventory.get("cannon", 0))
+
+	for _wave in range(2):
+		for e in main_node.combat_world.get_enemy_ships().duplicate():
+			e.apply_core_damage(9999.0)
+		for _t in range(10):
+			main_node.combat_world.step_simulation(0.1)
+	for e in main_node.combat_world.get_enemy_ships().duplicate():
+		e.apply_core_damage(9999.0)
+	main_node.combat_world.step_simulation(0.05)
+
+	_check(bool(main_node.cleared_sectors.get("SEC-01", false)),
+		"M4 sector_cleared marks SEC-01 cleared")
+	_check(main_node.credits >= pre_clear_credits + 80,
+		"M4 sector_cleared awards reward credits", "before=%d after=%d" % [pre_clear_credits, main_node.credits])
+	_check(int(main_node.inventory.get("armor", 0)) >= pre_armor + 1 and int(main_node.inventory.get("cannon", 0)) >= pre_cannon + 1,
+		"M4 sector_cleared adds reward modules (armor, cannon) into inventory")
+	_check(main_node.combat_hud.get_result_overlay().visible,
+		"M4 CombatHUD displays result overlay on sector clear")
+
+	var res_backdrop: Control = main_node.combat_hud.get_node_or_null("ResultBackdrop") as Control
+	var abort_btn: Button = main_node.combat_hud.get_abort_button()
+	_check(res_backdrop != null and res_backdrop.visible and res_backdrop.mouse_filter == Control.MOUSE_FILTER_STOP,
+		"M4 regression: ResultBackdrop is visible and blocks clicks behind ResultOverlay")
+	_check(abort_btn.disabled and not abort_btn.visible,
+		"M4 regression: ResultOverlay disables and hides AbortButton")
+
+	var post_clear_mods: int = main_node.player_grid.modules.size()
+	main_node._on_combat_abort()
+	_check(main_node.player_grid.modules.size() == post_clear_mods,
+		"M4 regression: _on_combat_abort() after sector_cleared preserves mid-combat hot-attached modules",
+		"expected %d, got %d" % [post_clear_mods, main_node.player_grid.modules.size()])
+	_check(main_node.mode == Main.Mode.GALAXY and not abort_btn.disabled and abort_btn.visible,
+		"M4 regression: returning to GALAXY resets ResultOverlay and re-enables AbortButton")
+
+	main_node.combat_world.clear_world()
+	await process_frame
+	sv.queue_free()
+	await process_frame

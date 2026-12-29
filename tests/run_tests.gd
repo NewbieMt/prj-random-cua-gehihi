@@ -13,6 +13,7 @@ func _initialize() -> void:
 	_test_game_data_and_mesh_builder()
 	await _run_m3_integration_tests()
 	await _run_m4_e2e_tests()
+	await _run_gate2_regression_tests()
 	print("=== Summary: %d passed, %d failed ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
 
@@ -975,4 +976,151 @@ func _run_m4_e2e_tests() -> void:
 	main_node.combat_world.clear_world()
 	await process_frame
 	sv.queue_free()
+	await process_frame
+
+
+func _run_gate2_regression_tests() -> void:
+	print("--- Gate 2 Regression Tests ---")
+	var world: CombatWorld = _make_combat_world()
+
+	# 1. Array-mutation Event Horizon test:
+	# Enemy 0 inside Event Horizon dies synchronously during step_simulation; Enemy 1 must remain alive and in enemy_ships!
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+
+	var anomaly = world.get_anomalies()[0]
+	var e0: ShipActor = world.spawn_enemy("scout", anomaly.center + Vector3(0.5, 0.0, 0.0), false)
+	var e1: ShipActor = world.spawn_enemy("scout", Vector3(-40.0, 0.0, -40.0), false)
+	var e0_core: int = e0.grid.get_core_uid()
+	e0.grid.modules[e0_core]["hp"] = 0.05
+	e0.grid.recompute_stats()
+	world.get_player_ship().position = Vector3(0.0, 0.0, 35.0)
+	world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, false, false)
+
+	world.step_simulation(0.05)
+	_check(e0.destroyed and world.get_enemy_ships().size() == 1 and world.get_enemy_ships()[0] == e1 and not e1.destroyed,
+		"Gate2 regression: Event Horizon killing enemy[0] preserves enemy[1] in enemy_ships",
+		"e0_destroyed=%s remaining=%d" % [str(e0.destroyed), world.get_enemy_ships().size()])
+
+	# 2. Touch 360° kiting auto-aim + velocity lead test
+	world.start_sector("SEC-01", GameData.create_player_starter_grid())
+	for e in world.get_enemy_ships().duplicate():
+		e.queue_free()
+	world.get_enemy_ships().clear()
+	for a in world.get_anomalies():
+		a.queue_free()
+	world.get_anomalies().clear()
+
+	var player: ShipActor = world.get_player_ship()
+	player.position = Vector3.ZERO
+	player.rotation = Vector3.ZERO # forward is -Z
+	var e_behind: ShipActor = world.spawn_enemy("scout", Vector3(0.0, 0.0, 22.0), false)
+	e_behind.grid.modules[e_behind.grid.get_core_uid()]["hp"] = 9999.0
+	e_behind.vel = Vector3(12.0, 0.0, 0.0)
+
+	var lead_samples: Array[Dictionary] = []
+	var fire_cb := func(_shooter: ShipActor, _w: Dictionary, spawn_pos: Vector3, dir: Vector3) -> void:
+		lead_samples.append({
+			"spawn_pos": spawn_pos,
+			"dir": dir,
+			"enemy_pos": e_behind.position,
+		})
+	player.fired_projectile.connect(fire_cb)
+
+	for _t in range(30):
+		e_behind.vel = Vector3(12.0, 0.0, 0.0)
+		world.set_player_input(Vector2(0.0, -1.0), Vector3.ZERO, false, true, false, true)
+		world.step_simulation(0.05)
+		e_behind.vel = Vector3(12.0, 0.0, 0.0)
+
+	player.fired_projectile.disconnect(fire_cb)
+	_check(player.get_forward_dir().z > 0.5,
+		"Gate2 regression: touch_mode 360 auto-aim rotates player toward enemy behind while kiting away",
+		"fwd=%s" % player.get_forward_dir())
+
+	var found_lead_shot: bool = false
+	for sample in lead_samples:
+		var s_pos: Vector3 = sample["spawn_pos"]
+		var s_dir: Vector3 = sample["dir"]
+		var e_pos: Vector3 = sample["enemy_pos"]
+		var to_present := Vector3(e_pos.x - s_pos.x, 0.0, e_pos.z - s_pos.z).normalized()
+		if s_dir.dot(to_present) > 0.85 and s_dir.x > to_present.x + 0.05:
+			found_lead_shot = true
+			break
+	_check(found_lead_shot,
+		"Gate2 regression: touch_mode fires projectiles with velocity lead ahead of moving enemy",
+		"shots=%d" % lead_samples.size())
+
+	# 3. Starter Ship SEC-01 End-to-End Playability test (<= 120s sim time)
+	var starter_grid: ShipGrid = GameData.create_player_starter_grid()
+	world.start_sector("SEC-01", starter_grid)
+	var sim_state: Dictionary = {"cleared": false, "defeated": false, "clear_time": -1.0}
+	var sim_time: float = 0.0
+	var on_clear := func(sid: String, _cr: int, _mods: Array) -> void:
+		if sid == "SEC-01":
+			sim_state["cleared"] = true
+			sim_state["clear_time"] = sim_time
+	var on_defeat := func(_sid: String) -> void:
+		sim_state["defeated"] = true
+	world.sector_cleared.connect(on_clear)
+	world.player_defeated.connect(on_defeat)
+
+	var dt: float = 0.05
+	var strafe_sign: float = 1.0
+	var step_idx: int = 0
+	while sim_time < 120.0 and not bool(sim_state["cleared"]) and not bool(sim_state["defeated"]):
+		step_idx += 1
+		if step_idx % 80 == 0:
+			strafe_sign = -strafe_sign
+		var p_ship: ShipActor = world.get_player_ship()
+		var move_3d := Vector3.ZERO
+		if p_ship != null and not p_ship.destroyed:
+			var nearest: ShipActor = null
+			var best_d: float = INF
+			for en in world.get_enemy_ships():
+				if en != null and not en.destroyed:
+					var d_en: float = p_ship.position.distance_to(en.position)
+					if d_en < best_d:
+						best_d = d_en
+						nearest = en
+			if nearest != null:
+				var to_en := Vector3(nearest.position.x - p_ship.position.x, 0.0, nearest.position.z - p_ship.position.z)
+				var dir_en: Vector3 = to_en / maxf(best_d, 0.01)
+				var tang := Vector3(-dir_en.z, 0.0, dir_en.x) * strafe_sign
+				if best_d < 16.0:
+					move_3d = -dir_en * 0.75 + tang * 0.65
+				elif best_d > 26.0:
+					move_3d = dir_en * 0.65 + tang * 0.65
+				else:
+					move_3d = tang
+			for anom in world.get_anomalies():
+				var from_a := Vector3(p_ship.position.x - anom.center.x, 0.0, p_ship.position.z - anom.center.z)
+				var d_a: float = from_a.length()
+				if d_a < anom.event_horizon_radius + 9.0:
+					move_3d += (from_a / maxf(d_a, 0.1)) * 2.0
+			if p_ship.position.length() > 45.0:
+				move_3d += (-p_ship.position.normalized()) * 1.5
+			if move_3d.length_squared() > 1e-4:
+				move_3d = move_3d.normalized()
+
+		world.set_player_input(Vector2(move_3d.x, move_3d.z), Vector3.ZERO, false, true, false, true)
+		world.step_simulation(dt)
+		sim_time += dt
+
+	world.sector_cleared.disconnect(on_clear)
+	world.player_defeated.disconnect(on_defeat)
+	var rem_p := world.get_player_ship()
+	var p_weps: int = rem_p.grid.stats["weapon_configs"].size() if (rem_p != null and rem_p.grid != null) else 0
+	_check(bool(sim_state["cleared"]) and not bool(sim_state["defeated"]) and sim_time <= 120.0,
+		"Gate2 regression: Starter ship clears SEC-01 end-to-end in touch-kite mode (<= 120s)",
+		"cleared=%s defeated=%s sim_time=%.2fs wave=%d/%d enemies=%d p_weps=%d p_hp=%.1f" % [
+			str(sim_state["cleared"]), str(sim_state["defeated"]), sim_time, world.current_wave, world.total_waves,
+			world.get_enemy_ships().size(), p_weps, rem_p.get_core_hp() if rem_p != null else 0.0
+		])
+
+	world.clear_world()
+	await process_frame
+	world.queue_free()
 	await process_frame

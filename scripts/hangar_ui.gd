@@ -270,6 +270,13 @@ func _build_ui() -> void:
 			cell_btn.gui_input.connect(func(ev: InputEvent) -> void:
 				_on_cell_gui_input(cell, ev)
 			)
+			cell_btn.set_drag_forwarding(
+				Callable(),
+				func(_at_pos: Vector2, data: Variant) -> bool:
+					return _can_drop_on_cell(cell, data),
+				func(_at_pos: Vector2, data: Variant) -> void:
+					_drop_on_cell(cell, data)
+			)
 			_grid_board.add_child(cell_btn)
 			_cell_buttons[cell] = cell_btn
 
@@ -461,21 +468,76 @@ func set_remove_mode(enabled: bool) -> void:
 
 
 func _on_cell_gui_input(cell: Vector2i, ev: InputEvent) -> void:
-	if ev is InputEventMouseButton and ev.pressed:
-		hover_cell = cell
-		if ev.button_index == MOUSE_BUTTON_RIGHT:
-			try_remove_at(cell)
-		elif ev.button_index == MOUSE_BUTTON_LEFT:
-			if remove_mode:
+	if ev is InputEventMouseButton:
+		if ev.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		if ev.pressed:
+			hover_cell = cell
+			if ev.button_index == MOUSE_BUTTON_RIGHT:
 				try_remove_at(cell)
-			else:
-				try_place_at(cell)
+			elif ev.button_index == MOUSE_BUTTON_LEFT:
+				if remove_mode:
+					try_remove_at(cell)
+				else:
+					try_place_at(cell)
 	elif ev is InputEventScreenTouch and ev.pressed:
 		hover_cell = cell
 		if remove_mode:
 			try_remove_at(cell)
 		else:
 			try_place_at(cell)
+
+
+func _get_inventory_drag_data(module_id: String, _at_pos: Vector2) -> Variant:
+	if int(_inventory.get(module_id, 0)) <= 0:
+		return null
+	select_module(module_id)
+	var vp := get_viewport()
+	if vp != null and vp.gui_is_dragging():
+		var def: Dictionary = GameData.get_module(module_id)
+		var preview := PanelContainer.new()
+		var mod_col: Color = def.get("color", Color(0.4, 0.8, 1.0))
+		_apply_panel_style(preview, mod_col * 0.45, mod_col.lightened(0.25))
+		var lbl := Label.new()
+		lbl.text = "%s (R%d)" % [String(def.get("label", module_id)), placement_rotation]
+		lbl.add_theme_font_size_override("font_size", 12)
+		lbl.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0))
+		preview.add_child(lbl)
+		var inv_btn: Button = _inv_buttons.get(module_id) as Button
+		if inv_btn != null:
+			inv_btn.set_drag_preview(preview)
+		else:
+			set_drag_preview(preview)
+	return {"module_id": module_id}
+
+
+func _can_drop_on_cell(cell: Vector2i, data: Variant) -> bool:
+	if _grid == null or not (data is Dictionary):
+		return false
+	var d: Dictionary = data
+	if not d.has("module_id"):
+		return false
+	var mid: String = String(d["module_id"])
+	if int(_inventory.get(mid, 0)) <= 0:
+		return false
+	hover_cell = cell
+	if selected_module_id != mid or remove_mode:
+		select_module(mid)
+	if _grid_overlay != null:
+		_grid_overlay.queue_redraw()
+	return _grid.can_place(mid, cell, placement_rotation, true)
+
+
+func _drop_on_cell(cell: Vector2i, data: Variant) -> void:
+	if not (data is Dictionary):
+		return
+	var d: Dictionary = data
+	if not d.has("module_id"):
+		return
+	var mid: String = String(d["module_id"])
+	select_module(mid)
+	hover_cell = cell
+	try_place_at(cell)
 
 
 func try_place_at(cell: Vector2i) -> bool:
@@ -590,6 +652,12 @@ func _refresh_inventory_list() -> void:
 		_apply_cell_style(btn, mod_col * (0.45 if is_sel else 0.22), mod_col if is_sel else Color(0.28, 0.45, 0.65, 0.7))
 		btn.pressed.connect(func() -> void:
 			select_module(mid)
+		)
+		btn.set_drag_forwarding(
+			func(at_pos: Vector2) -> Variant:
+				return _get_inventory_drag_data(mid, at_pos),
+			Callable(),
+			Callable()
 		)
 		_inv_box.add_child(btn)
 		_inv_buttons[mid] = btn

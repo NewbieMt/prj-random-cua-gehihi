@@ -229,7 +229,7 @@ func _on_hangar_unlock_outer_ring() -> void:
 
 
 func _on_combat_abort() -> void:
-	if combat_world != null and player_grid != null and combat_world.player_snapshot != null:
+	if combat_world != null and combat_world.active and player_grid != null and combat_world.player_snapshot != null:
 		player_grid.restore_from(combat_world.player_snapshot)
 	_play_sfx("ui_click")
 	enter_galaxy()

@@ -26,6 +26,7 @@ var _toast_panel: PanelContainer = null
 var _toast_label: Label = null
 var _toast_timer: float = 0.0
 
+var _result_backdrop: ColorRect = null
 var _result_overlay: PanelContainer = null
 var _result_title: Label = null
 var _result_detail: Label = null
@@ -103,35 +104,51 @@ func _input(event: InputEvent) -> void:
 
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
+			var handled: bool = false
 			if mb.pressed:
 				if _is_point_in_control(_joy_zone, mb.position):
 					_mouse_joy_active = true
 					_update_joy_from_point(mb.position)
+					handled = true
 				elif _is_point_in_control(_fire_pad, mb.position):
 					_mouse_fire_active = true
 					_touch_fire_held = true
 					_redraw_touch_pads()
+					handled = true
 				elif _is_point_in_control(_tractor_pad, mb.position):
 					_mouse_tractor_active = true
 					_touch_tractor_held = true
 					_redraw_touch_pads()
+					handled = true
 			else:
 				if _mouse_joy_active:
 					_mouse_joy_active = false
 					_joy_vec = Vector2.ZERO
+					handled = true
 				if _mouse_fire_active:
 					_mouse_fire_active = false
 					_touch_fire_held = false
+					handled = true
 				if _mouse_tractor_active:
 					_mouse_tractor_active = false
 					_touch_tractor_held = false
-				_redraw_touch_pads()
+					handled = true
+				if handled:
+					_redraw_touch_pads()
+			if handled and is_inside_tree():
+				get_viewport().set_input_as_handled()
 
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		if mm.device == InputEvent.DEVICE_ID_EMULATION:
+			return
 		if _mouse_joy_active:
 			_update_joy_from_point(mm.position)
+			if is_inside_tree():
+				get_viewport().set_input_as_handled()
 
 
 func _build_ui() -> void:
@@ -259,7 +276,15 @@ func _build_ui() -> void:
 	)
 	_touch_layer.add_child(_fire_pad)
 
-	# Post-battle Result Overlay
+	# Post-battle Result Overlay + input-blocking backdrop
+	_result_backdrop = ColorRect.new()
+	_result_backdrop.name = "ResultBackdrop"
+	_result_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_result_backdrop.color = Color(0.02, 0.03, 0.07, 0.55)
+	_result_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	_result_backdrop.visible = false
+	add_child(_result_backdrop)
+
 	_result_overlay = PanelContainer.new()
 	_result_overlay.name = "ResultOverlay"
 	_result_overlay.set_anchors_preset(Control.PRESET_CENTER)
@@ -521,12 +546,22 @@ func show_result(cleared: bool, sector_id: String, detail: String) -> void:
 	_result_title.text = "SECTOR CLEARED" if cleared else "DEFEATED"
 	_result_title.add_theme_color_override("font_color", Color(0.40, 0.96, 0.65) if cleared else Color(1.0, 0.40, 0.40))
 	_result_detail.text = "%s | %s" % [sector_id, detail]
+	if _result_backdrop != null:
+		_result_backdrop.visible = true
 	_result_overlay.visible = true
+	if _abort_btn != null:
+		_abort_btn.disabled = true
+		_abort_btn.visible = false
 
 
 func hide_result() -> void:
+	if _result_backdrop != null:
+		_result_backdrop.visible = false
 	if _result_overlay != null:
 		_result_overlay.visible = false
+	if _abort_btn != null:
+		_abort_btn.disabled = false
+		_abort_btn.visible = true
 
 
 func get_touch_button() -> Button:

@@ -798,6 +798,42 @@ func _run_m4_e2e_tests() -> void:
 	_check(placed_can and float(main_node.player_grid.stats["total_dps"]) > pre_dps,
 		"M4 Hangar placing inventory cannon increases live total_dps")
 
+	# 2b. Regression: Hangar drag-and-drop + ignore DEVICE_ID_EMULATION mouse event after touch
+	main_node.hangar_ui.get_buy_button("armor").pressed.emit()
+	var drag_data: Variant = main_node.hangar_ui._get_inventory_drag_data("armor", Vector2.ZERO)
+	_check(drag_data is Dictionary and drag_data.get("module_id", "") == "armor",
+		"M4 regression: _get_inventory_drag_data returns payload for owned armor")
+	_check(main_node.hangar_ui._get_inventory_drag_data("laser", Vector2.ZERO) == null,
+		"M4 regression: _get_inventory_drag_data returns null for unowned module")
+	_check(not main_node.hangar_ui._can_drop_on_cell(Vector2i(3, 3), drag_data),
+		"M4 regression: _can_drop_on_cell rejects occupied core")
+	_check(main_node.hangar_ui._can_drop_on_cell(Vector2i(2, 2), drag_data),
+		"M4 regression: _can_drop_on_cell accepts valid adjacent cell (2,2)")
+	var pre_drop_mods: int = main_node.player_grid.modules.size()
+	var pre_drop_armor: int = int(main_node.inventory.get("armor", 0))
+	main_node.hangar_ui._drop_on_cell(Vector2i(2, 2), drag_data)
+	_check(main_node.player_grid.modules.size() == pre_drop_mods + 1 and int(main_node.inventory.get("armor", 0)) == pre_drop_armor - 1,
+		"M4 regression: _drop_on_cell places armor at (2,2) and decrements inventory")
+
+	# Single tap + emulated mouse event on Cell(2,4) must NOT double-place or double-error
+	main_node.hangar_ui.select_module("armor")
+	var cell_2_4: Button = main_node.hangar_ui.get_cell_button(Vector2i(2, 4))
+	var tap_ev := InputEventScreenTouch.new()
+	tap_ev.index = 0
+	tap_ev.pressed = true
+	tap_ev.position = Vector2(10.0, 10.0)
+	cell_2_4.gui_input.emit(tap_ev)
+	var emu_mb := InputEventMouseButton.new()
+	emu_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_mb.pressed = true
+	emu_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_mb.position = Vector2(10.0, 10.0)
+	cell_2_4.gui_input.emit(emu_mb)
+	var feedback_text: String = main_node.hangar_ui._feedback_label.text
+	_check(main_node.player_grid.modules.size() == pre_drop_mods + 2 and int(main_node.inventory.get("armor", 0)) == pre_drop_armor - 2 and feedback_text == "PLACED ARMOR",
+		"M4 regression: Hangar ignores DEVICE_ID_EMULATION mouse event after touch (no double-place/error)",
+		"mods=%d inv=%d fb=%s" % [main_node.player_grid.modules.size(), int(main_node.inventory.get("armor", 0)), feedback_text])
+
 	# 3. Launch Combat -> BGM switches to bgm_combat.mp3 with loop == true
 	main_node.hangar_ui.get_launch_button().pressed.emit()
 	await process_frame
@@ -869,7 +905,36 @@ func _run_m4_e2e_tests() -> void:
 		sv.push_input(ev_up)
 	await process_frame
 
-	# 5. Sector clear awards credits + modules into inventory & marks sector cleared
+	# 4b. Regression: CombatHUD ignores InputEventMouseButton/Motion with DEVICE_ID_EMULATION
+	var emu_fire_mb := InputEventMouseButton.new()
+	emu_fire_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_fire_mb.pressed = true
+	emu_fire_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_fire_mb.position = fire_center
+	sv.push_input(emu_fire_mb)
+	var emu_joy_mb := InputEventMouseButton.new()
+	emu_joy_mb.button_index = MOUSE_BUTTON_LEFT
+	emu_joy_mb.pressed = true
+	emu_joy_mb.device = InputEvent.DEVICE_ID_EMULATION
+	emu_joy_mb.position = joy_center
+	sv.push_input(emu_joy_mb)
+	var emu_joy_mm := InputEventMouseMotion.new()
+	emu_joy_mm.device = InputEvent.DEVICE_ID_EMULATION
+	emu_joy_mm.position = joy_center + Vector2(36.0, 0.0)
+	sv.push_input(emu_joy_mm)
+	await process_frame
+	var ctrl_emu: Dictionary = main_node.combat_hud.get_control_state(main_node.combat_world.player_ship.position, main_node.combat_world)
+	_check(not ctrl_emu["fire_held"] and ctrl_emu["move_vec"] == Vector2.ZERO,
+		"M4 regression: CombatHUD ignores DEVICE_ID_EMULATION mouse button/motion")
+
+	# 5. Hot-attach mid-combat, clear sector, verify ResultOverlay locks Abort & _on_combat_abort preserves hot-attach
+	var pre_hot_mods: int = main_node.player_grid.modules.size()
+	main_node.combat_world.spawn_salvage("armor", main_node.combat_world.player_ship.position + Vector3(0.0, 0.0, -1.2), Vector3.ZERO)
+	main_node.combat_world.set_player_input(Vector2.ZERO, Vector3.ZERO, false, false, true, true)
+	main_node.combat_world.step_simulation(0.05)
+	_check(main_node.player_grid.modules.size() == pre_hot_mods + 1,
+		"M4 hot-attached mid-combat salvage before sector clear")
+
 	var pre_clear_credits: int = main_node.credits
 	var pre_armor: int = int(main_node.inventory.get("armor", 0))
 	var pre_cannon: int = int(main_node.inventory.get("cannon", 0))
@@ -891,6 +956,21 @@ func _run_m4_e2e_tests() -> void:
 		"M4 sector_cleared adds reward modules (armor, cannon) into inventory")
 	_check(main_node.combat_hud.get_result_overlay().visible,
 		"M4 CombatHUD displays result overlay on sector clear")
+
+	var res_backdrop: Control = main_node.combat_hud.get_node_or_null("ResultBackdrop") as Control
+	var abort_btn: Button = main_node.combat_hud.get_abort_button()
+	_check(res_backdrop != null and res_backdrop.visible and res_backdrop.mouse_filter == Control.MOUSE_FILTER_STOP,
+		"M4 regression: ResultBackdrop is visible and blocks clicks behind ResultOverlay")
+	_check(abort_btn.disabled and not abort_btn.visible,
+		"M4 regression: ResultOverlay disables and hides AbortButton")
+
+	var post_clear_mods: int = main_node.player_grid.modules.size()
+	main_node._on_combat_abort()
+	_check(main_node.player_grid.modules.size() == post_clear_mods,
+		"M4 regression: _on_combat_abort() after sector_cleared preserves mid-combat hot-attached modules",
+		"expected %d, got %d" % [post_clear_mods, main_node.player_grid.modules.size()])
+	_check(main_node.mode == Main.Mode.GALAXY and not abort_btn.disabled and abort_btn.visible,
+		"M4 regression: returning to GALAXY resets ResultOverlay and re-enables AbortButton")
 
 	main_node.combat_world.clear_world()
 	await process_frame

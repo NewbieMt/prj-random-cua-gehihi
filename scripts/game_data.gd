@@ -6,6 +6,92 @@ const CORE_POS: Vector2i = Vector2i(3, 3)
 const CELL_SIZE: float = 1.0
 const BLACK_HOLE_MODEL_PATH: String = "res://assets/models/black_hole.glb"
 
+static func _make_inner_5x5_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for x in range(1, 6):
+		for y in range(1, 6):
+			cells.append(Vector2i(x, y))
+	return cells
+
+
+static func _make_cells_with_extras(extras: Array[Vector2i]) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = _make_inner_5x5_cells()
+	for c in extras:
+		if not cells.has(c):
+			cells.append(c)
+	return cells
+
+
+static func _make_full_7x7_cells() -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for x in range(GRID_SIZE):
+		for y in range(GRID_SIZE):
+			cells.append(Vector2i(x, y))
+	return cells
+
+
+static var HULLS: Dictionary = {
+	"viper": {
+		"id": "viper",
+		"label": "VIPER",
+		"cost": 0,
+		"model": "res://assets/models/mod_core.glb",
+		"core_hp": 160.0,
+		"energy_max": 40.0,
+		"energy_regen": 10.0,
+		"thrust": 14.0,
+		"turn": 3.2,
+		"shield_bonus": 0.0,
+		"unlocked_cells": _make_inner_5x5_cells(),
+	},
+	"bastion": {
+		"id": "bastion",
+		"label": "BASTION",
+		"cost": 150,
+		"model": "res://assets/models/hull_bastion.glb",
+		"core_hp": 210.0,
+		"energy_max": 50.0,
+		"energy_regen": 11.0,
+		"thrust": 13.0,
+		"turn": 2.6,
+		"shield_bonus": 25.0,
+		"unlocked_cells": _make_cells_with_extras([
+			Vector2i(2, 0), Vector2i(3, 0), Vector2i(4, 0), Vector2i(0, 3), Vector2i(6, 3),
+		]),
+	},
+	"spectre": {
+		"id": "spectre",
+		"label": "SPECTRE",
+		"cost": 180,
+		"model": "res://assets/models/hull_spectre.glb",
+		"core_hp": 150.0,
+		"energy_max": 55.0,
+		"energy_regen": 13.0,
+		"thrust": 20.0,
+		"turn": 4.0,
+		"shield_bonus": 10.0,
+		"unlocked_cells": _make_cells_with_extras([
+			Vector2i(0, 2), Vector2i(0, 3), Vector2i(0, 4),
+			Vector2i(6, 2), Vector2i(6, 3), Vector2i(6, 4),
+		]),
+	},
+	"titan": {
+		"id": "titan",
+		"label": "TITAN",
+		"cost": 280,
+		"model": "res://assets/models/hull_titan.glb",
+		"core_hp": 260.0,
+		"energy_max": 75.0,
+		"energy_regen": 15.0,
+		"thrust": 16.0,
+		"turn": 2.3,
+		"shield_bonus": 40.0,
+		"unlocked_cells": _make_full_7x7_cells(),
+	},
+}
+
+const HULL_ORDER: Array[String] = ["viper", "bastion", "spectre", "titan"]
+
 const MODULES: Dictionary = {
 	"core": {
 		"id": "core",
@@ -144,15 +230,86 @@ const MODULES: Dictionary = {
 			"tractor_force": 38.0,
 		},
 	},
+	"plasma_mortar": {
+		"id": "plasma_mortar",
+		"label": "PLASMA",
+		"category": "WEAPON",
+		"cells": [Vector2i(0, 0), Vector2i(0, -1)],
+		"cost": 75,
+		"color": Color(0.35, 1.00, 0.55),
+		"model_path": "res://assets/models/mod_plasma.glb",
+		"stats": {
+			"hp": 45.0,
+			"mass": 8.0,
+			"dmg": 34.0,
+			"cooldown": 1.05,
+			"proj_speed": 30.0,
+			"energy_cost": 6.0,
+			"splash_radius": 4.2,
+			"pierce_count": 1,
+		},
+	},
+	"railgun": {
+		"id": "railgun",
+		"label": "RAILGUN",
+		"category": "WEAPON",
+		"cells": [Vector2i(0, 0), Vector2i(0, -1), Vector2i(0, -2)],
+		"cost": 95,
+		"color": Color(0.35, 0.85, 1.00),
+		"model_path": "res://assets/models/mod_railgun.glb",
+		"stats": {
+			"hp": 50.0,
+			"mass": 10.0,
+			"dmg": 44.0,
+			"cooldown": 1.35,
+			"proj_speed": 88.0,
+			"energy_cost": 9.0,
+			"splash_radius": 0.0,
+			"pierce_count": 2,
+		},
+	},
+	"shield_gen": {
+		"id": "shield_gen",
+		"label": "SHIELD",
+		"category": "SHIELD",
+		"cells": [Vector2i(0, 0), Vector2i(1, 0)],
+		"cost": 70,
+		"color": Color(0.25, 0.72, 1.00),
+		"model_path": "res://assets/models/mod_shield.glb",
+		"stats": {
+			"hp": 45.0,
+			"mass": 7.0,
+			"shield_max": 80.0,
+			"shield_regen": 8.0,
+		},
+	},
+	"flux_coil": {
+		"id": "flux_coil",
+		"label": "FLUX",
+		"category": "CONDUIT",
+		"cells": [Vector2i(0, 0)],
+		"cost": 55,
+		"color": Color(0.85, 0.35, 1.00),
+		"model_path": "res://assets/models/mod_flux_coil.glb",
+		"stats": {
+			"hp": 35.0,
+			"mass": 4.0,
+			"cooling": 0.15,
+		},
+	},
 }
 
 const BUYABLE_MODULE_IDS: Array[String] = [
 	"cannon",
 	"laser",
+	"plasma_mortar",
+	"railgun",
 	"reactor",
 	"engine",
 	"heat_conduit",
+	"flux_coil",
 	"capacitor",
+	"shield_gen",
 	"armor",
 	"tractor",
 ]
@@ -225,6 +382,14 @@ static func get_module(module_id: String) -> Dictionary:
 	return MODULES.get(module_id, {})
 
 
+static func get_hull(hull_id: String) -> Dictionary:
+	return HULLS.get(hull_id, {})
+
+
+static func get_hull_ids() -> Array[String]:
+	return HULL_ORDER.duplicate()
+
+
 static func get_sector(sector_id: String) -> Dictionary:
 	for s in SECTORS:
 		if s.get("id", "") == sector_id:
@@ -232,9 +397,22 @@ static func get_sector(sector_id: String) -> Dictionary:
 	return {}
 
 
-static func create_player_starter_grid() -> ShipGrid:
+static func create_hull_grid(hull_id: String) -> ShipGrid:
+	var resolved_id: String = hull_id if HULLS.has(hull_id) else "viper"
+	var hull_def: Dictionary = HULLS[resolved_id]
 	var g := ShipGrid.new()
-	g.place_module("core", CORE_POS, 0, false)
+	g.apply_hull_mask(resolved_id)
+	var core_uid: int = g.place_module("core", CORE_POS, 0, false)
+	if core_uid > 0:
+		var chp: float = float(hull_def.get("core_hp", 160.0))
+		g.modules[core_uid]["hp"] = chp
+		g.modules[core_uid]["max_hp"] = chp
+	g.recompute_stats()
+	return g
+
+
+static func create_player_starter_grid() -> ShipGrid:
+	var g := create_hull_grid("viper")
 	var cannon_uid: int = g.place_module("cannon", Vector2i(3, 2), 0, true)
 	if cannon_uid > 0:
 		g.modules[cannon_uid]["hp"] = 140.0

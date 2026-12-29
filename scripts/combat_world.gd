@@ -40,6 +40,7 @@ var _pickups_root: Node3D = null
 
 var _proj_meshes: Dictionary = {}
 var _proj_mats: Dictionary = {}
+var _splash_fx: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -96,6 +97,12 @@ func clear_world() -> void:
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 	projectiles.clear()
+
+	for fx in _splash_fx:
+		var fn: Node = fx.get("node")
+		if fn != null and is_instance_valid(fn):
+			fn.queue_free()
+	_splash_fx.clear()
 
 	for e in enemy_ships:
 		if e != null and is_instance_valid(e):
@@ -325,6 +332,7 @@ func step_simulation(dt: float) -> void:
 	enemy_ships = alive_enemies
 
 	_step_projectiles(dt)
+	_step_splash_fx(dt)
 	_step_pickups(dt)
 
 	if not active:
@@ -418,6 +426,9 @@ func _on_ship_fired_projectile(shooter: ShipActor, weapon_cfg: Dictionary, spawn
 	var mod_id: String = String(weapon_cfg.get("module_id", "cannon"))
 	var speed: float = float(weapon_cfg.get("proj_speed", 34.0))
 	var dmg: float = float(weapon_cfg.get("dmg", 18.0))
+	var splash_radius: float = float(weapon_cfg.get("splash_radius", 0.0))
+	var pierce_count: int = maxi(int(weapon_cfg.get("pierce_count", 1)), 1)
+	var siphon_on_hit: bool = bool(weapon_cfg.get("siphon_on_hit", false))
 	var from_player: bool = shooter.is_player
 
 	var node := _create_projectile_mesh(mod_id, from_player)
@@ -429,36 +440,63 @@ func _on_ship_fired_projectile(shooter: ShipActor, weapon_cfg: Dictionary, spawn
 
 	projectiles.append({
 		"node": node,
+		"shooter": shooter,
 		"pos": Vector3(spawn_pos.x, 0.0, spawn_pos.z),
 		"vel": p_vel,
 		"dmg": dmg,
 		"from_player": from_player,
 		"module_id": mod_id,
+		"splash_radius": splash_radius,
+		"remaining_pierce": pierce_count,
+		"hit_keys": {},
+		"siphon_on_hit": siphon_on_hit,
 		"age": 0.0,
 		"max_age": 3.2,
 	})
 
 	if from_player:
-		sfx_event.emit("shoot_laser" if mod_id == "laser" else "shoot_cannon")
+		sfx_event.emit("shoot_laser" if (mod_id == "laser" or mod_id == "railgun") else "shoot_cannon")
 
 
 func _create_projectile_mesh(mod_id: String, from_player: bool) -> MeshInstance3D:
 	var key := "%s_%s" % [mod_id, "p" if from_player else "e"]
 	if not _proj_meshes.has(mod_id):
-		var box := BoxMesh.new()
-		if mod_id == "laser":
-			box.size = Vector3(0.16, 0.16, 1.35)
+		if mod_id == "plasma_mortar":
+			var sph := SphereMesh.new()
+			sph.radius = 0.36
+			sph.height = 0.72
+			sph.radial_segments = 12
+			sph.rings = 6
+			_proj_meshes[mod_id] = sph
 		else:
-			box.size = Vector3(0.24, 0.24, 0.72)
-		_proj_meshes[mod_id] = box
+			var box := BoxMesh.new()
+			if mod_id == "railgun":
+				box.size = Vector3(0.14, 0.14, 2.2)
+			elif mod_id == "laser":
+				box.size = Vector3(0.16, 0.16, 1.35)
+			else:
+				box.size = Vector3(0.24, 0.24, 0.72)
+			_proj_meshes[mod_id] = box
 	if not _proj_mats.has(key):
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		var col: Color
 		if from_player:
-			col = Color(0.25, 0.95, 1.0) if mod_id == "laser" else Color(1.0, 0.72, 0.22)
+			if mod_id == "railgun":
+				col = Color(0.25, 0.98, 1.0)
+			elif mod_id == "plasma_mortar":
+				col = Color(0.90, 0.32, 1.0)
+			elif mod_id == "laser":
+				col = Color(0.25, 0.95, 1.0)
+			else:
+				col = Color(1.0, 0.72, 0.22)
 		else:
-			col = Color(1.0, 0.22, 0.45) if mod_id == "laser" else Color(1.0, 0.35, 0.20)
+			if mod_id == "plasma_mortar":
+				col = Color(1.0, 0.28, 0.75)
+			elif mod_id == "laser" or mod_id == "railgun":
+				col = Color(1.0, 0.22, 0.45)
+			else:
+				col = Color(1.0, 0.35, 0.20)
 		mat.albedo_color = col
 		_proj_mats[key] = mat
 	var mi := MeshInstance3D.new()
@@ -493,33 +531,74 @@ func _step_projectiles(dt: float) -> void:
 			continue
 
 		var targets: Array = enemy_ships if bool(p["from_player"]) else ([player_ship] if player_ship != null else [])
-		var best_ship: ShipActor = null
-		var best_hit: Dictionary = {}
-		var best_t: float = INF
+		var hit_keys: Dictionary = p.get("hit_keys", {})
+		var candidate_hits: Array[Dictionary] = []
 
 		for s in targets:
 			if s == null or not is_instance_valid(s) or s.destroyed:
 				continue
-			var hit_res: Dictionary = s.test_swept_hit(prev_pos, next_pos)
-			if bool(hit_res.get("hit", false)):
-				var t_val: float = float(hit_res.get("t", 1.0))
-				if t_val < best_t:
-					best_t = t_val
-					best_ship = s
-					best_hit = hit_res
+			var ship_hits: Array[Dictionary] = s.test_swept_hits(prev_pos, next_pos)
+			for h in ship_hits:
+				var h_uid: int = int(h["uid"])
+				var h_key: String = "%d_%d" % [s.get_instance_id(), h_uid]
+				if hit_keys.has(h_key):
+					continue
+				var entry: Dictionary = h.duplicate()
+				entry["ship"] = s
+				entry["key"] = h_key
+				candidate_hits.append(entry)
 
-		if best_ship != null:
-			best_ship.apply_hit(int(best_hit["uid"]), float(p["dmg"]))
+		if not candidate_hits.is_empty():
+			candidate_hits.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+				return float(a["t"]) < float(b["t"])
+			)
+
+		var remaining_pierce: int = int(p.get("remaining_pierce", 1))
+		var splash_radius: float = float(p.get("splash_radius", 0.0))
+		var siphon_on_hit: bool = bool(p.get("siphon_on_hit", false))
+		var dmg: float = float(p["dmg"])
+		var shooter: Variant = p.get("shooter", null)
+
+		for ch in candidate_hits:
+			if remaining_pierce <= 0 or not active:
+				break
+			var hit_ship: ShipActor = ch["ship"]
+			var hit_uid: int = int(ch["uid"])
+			var h_key: String = String(ch["key"])
+			if hit_ship == null or not is_instance_valid(hit_ship) or hit_ship.destroyed:
+				continue
+			if hit_ship.grid == null or not hit_ship.grid.modules.has(hit_uid):
+				continue
+
+			hit_keys[h_key] = true
+			remaining_pierce -= 1
+			hit_ship.apply_hit(hit_uid, dmg)
 			sfx_event.emit("hit_module")
-			if node != null and is_instance_valid(node):
-				node.queue_free()
+
+			if siphon_on_hit and shooter != null and is_instance_valid(shooter) and shooter is ShipActor and not (shooter as ShipActor).destroyed:
+				(shooter as ShipActor).restore_energy(1.5)
+
+			if splash_radius > 0.0 and active:
+				_apply_plasma_splash(ch["hit_pos"], splash_radius, dmg * 0.60, targets, hit_ship, hit_uid)
+
 			if not active:
 				break
+
+		if not active:
+			if node != null and is_instance_valid(node) and remaining_pierce <= 0:
+				node.queue_free()
+			break
+
+		if remaining_pierce <= 0:
+			if node != null and is_instance_valid(node):
+				node.queue_free()
 			continue
 
 		p["age"] = age
 		p["pos"] = next_pos
 		p["vel"] = next_vel
+		p["remaining_pierce"] = remaining_pierce
+		p["hit_keys"] = hit_keys
 		if node != null and is_instance_valid(node):
 			node.position = next_pos
 			if next_vel.length_squared() > 1e-4:
@@ -528,6 +607,83 @@ func _step_projectiles(dt: float) -> void:
 
 	if active:
 		projectiles = surviving
+
+
+func _apply_plasma_splash(
+	impact_pos: Vector3,
+	splash_radius: float,
+	splash_dmg: float,
+	targets: Array,
+	primary_ship: ShipActor,
+	primary_uid: int
+) -> void:
+	_spawn_splash_fx(impact_pos, splash_radius)
+	if splash_dmg <= 0.0 or splash_radius <= 0.0:
+		return
+	for s in targets.duplicate():
+		if not active:
+			break
+		if s == null or not is_instance_valid(s) or s.destroyed or s.grid == null:
+			continue
+		for uid_key in s.grid.modules.keys():
+			if not active or s.destroyed:
+				break
+			var mod_uid: int = int(uid_key)
+			if s == primary_ship and mod_uid == primary_uid:
+				continue
+			if not s.grid.modules.has(mod_uid):
+				continue
+			var mod: Dictionary = s.grid.modules[mod_uid]
+			var min_dist: float = INF
+			for cell in mod["cells"]:
+				var cw_pos: Vector3 = s.get_cell_world_pos(cell)
+				var d: float = GravityMath.dist_xz(impact_pos, cw_pos)
+				if d < min_dist:
+					min_dist = d
+			if min_dist <= splash_radius:
+				s.apply_hit(mod_uid, splash_dmg)
+
+
+func _spawn_splash_fx(pos: Vector3, radius: float) -> void:
+	_ensure_nodes()
+	var mi := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = maxf(radius * 0.85, 0.2)
+	torus.outer_radius = radius
+	torus.rings = 24
+	torus.ring_segments = 6
+	mi.mesh = torus
+	mi.position = Vector3(pos.x, 0.15, pos.z)
+	mi.scale = Vector3.ONE * 0.2
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.85, 0.35, 1.0, 0.70)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mi.material_override = mat
+	_projectiles_root.add_child(mi)
+	_splash_fx.append({"node": mi, "mat": mat, "age": 0.0, "duration": 0.24})
+
+
+func _step_splash_fx(dt: float) -> void:
+	var kept: Array[Dictionary] = []
+	for fx in _splash_fx:
+		var node: MeshInstance3D = fx["node"]
+		var age: float = float(fx["age"]) + dt
+		var dur: float = float(fx["duration"])
+		if age >= dur or node == null or not is_instance_valid(node):
+			if node != null and is_instance_valid(node):
+				node.queue_free()
+			continue
+		var t: float = clampf(age / dur, 0.0, 1.0)
+		var sc: float = lerpf(0.25, 1.0, t)
+		node.scale = Vector3(sc, 1.0, sc)
+		var mat: StandardMaterial3D = fx["mat"]
+		if mat != null:
+			mat.albedo_color.a = lerpf(0.70, 0.0, t)
+		fx["age"] = age
+		kept.append(fx)
+	_splash_fx = kept
 
 
 func _step_pickups(dt: float) -> void:

@@ -43,7 +43,12 @@ static func build_ship_visual(grid: ShipGrid, is_player: bool) -> Node3D:
 		mod_root.set_meta("uid", int(mod["uid"]))
 		mod_root.set_meta("module_id", module_id)
 
-		var packed: PackedScene = _load_module_scene(String(def["model_path"]))
+		var model_path: String = String(def["model_path"])
+		if module_id == "core" and is_player:
+			var hull_def: Dictionary = GameData.get_hull(grid.hull_id)
+			if not hull_def.is_empty() and hull_def.has("model"):
+				model_path = String(hull_def["model"])
+		var packed: PackedScene = _load_module_scene(model_path)
 		if packed != null:
 			var inst: Node = packed.instantiate()
 			mod_root.add_child(inst)

@@ -5,6 +5,7 @@ signal galaxy_requested()
 signal launch_requested()
 signal buy_module_requested(module_id: String)
 signal unlock_outer_ring_requested()
+signal hull_switch_requested(hull_id: String)
 signal grid_modified()
 
 const OUTER_RING_COST: int = 100
@@ -12,10 +13,14 @@ const SHORT_TAGS: Dictionary = {
 	"core": "CORE",
 	"cannon": "CAN",
 	"laser": "LAS",
+	"plasma_mortar": "PLAS",
+	"railgun": "RAIL",
 	"reactor": "REA",
 	"engine": "ENG",
 	"heat_conduit": "CON",
+	"flux_coil": "FLUX",
 	"capacitor": "CAP",
+	"shield_gen": "SHLD",
 	"armor": "ARM",
 	"tractor": "TRA",
 }
@@ -26,6 +31,7 @@ var _inventory: Dictionary = {}
 var _credits: int = 0
 var _sector_id: String = "SEC-01"
 var _outer_ring_unlocked: bool = false
+var _owned_hulls: Array[String] = ["viper"]
 
 var selected_module_id: String = ""
 var placement_rotation: int = 0
@@ -43,6 +49,8 @@ var _shop_buy_buttons: Dictionary = {}
 
 var _selected_status_label: Label = null
 var _feedback_label: Label = null
+var _hull_strip: HBoxContainer = null
+var _hull_buttons: Dictionary = {}
 var _grid_holder: Control = null
 var _grid_board: Control = null
 var _grid_overlay: Control = null
@@ -55,10 +63,13 @@ var _stat_thrust: Label = null
 var _stat_boost: Label = null
 var _stat_dps: Label = null
 var _stat_energy: Label = null
+var _stat_shield: Label = null
 var _stat_tractor: Label = null
 var _combo_overcharge: Label = null
 var _combo_heat: Label = null
 var _combo_resonance: Label = null
+var _combo_flux_shield: Label = null
+var _combo_flux_siphon: Label = null
 var _galaxy_btn: Button = null
 var _launch_btn: Button = null
 
@@ -91,6 +102,18 @@ func _build_ui() -> void:
 	bg.color = Color(0.03, 0.05, 0.09, 0.94)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
+
+	var bg_tex := TextureRect.new()
+	bg_tex.name = "HangarBgTexture"
+	bg_tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	bg_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg_tex.modulate = Color(0.55, 0.70, 0.90, 0.28)
+	var h_tex := ResourceLoader.load("res://assets/textures/hangar_bg.png") as Texture2D
+	if h_tex != null:
+		bg_tex.texture = h_tex
+	add_child(bg_tex)
 
 	var main_hbox := HBoxContainer.new()
 	main_hbox.name = "MainHBox"
@@ -224,6 +247,27 @@ func _build_ui() -> void:
 	center_vbox.add_theme_constant_override("separation", 6)
 	center_panel.add_child(center_vbox)
 
+	_hull_strip = HBoxContainer.new()
+	_hull_strip.name = "HullSelectorStrip"
+	_hull_strip.custom_minimum_size = Vector2(0, 32)
+	_hull_strip.add_theme_constant_override("separation", 4)
+	center_vbox.add_child(_hull_strip)
+	for hid in GameData.get_hull_ids():
+		var hull_def: Dictionary = GameData.get_hull(hid)
+		var hbtn := Button.new()
+		hbtn.name = "Hull_" + hid
+		hbtn.text = String(hull_def.get("label", hid.to_upper()))
+		hbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hbtn.custom_minimum_size = Vector2(44, 30)
+		hbtn.clip_text = true
+		hbtn.focus_mode = Control.FOCUS_NONE
+		hbtn.add_theme_font_size_override("font_size", 11)
+		hbtn.pressed.connect(func() -> void:
+			hull_switch_requested.emit(hid)
+		)
+		_hull_strip.add_child(hbtn)
+		_hull_buttons[hid] = hbtn
+
 	var grid_hdr := HBoxContainer.new()
 	grid_hdr.add_theme_constant_override("separation", 8)
 	center_vbox.add_child(grid_hdr)
@@ -328,6 +372,7 @@ func _build_ui() -> void:
 	_stat_boost = _add_kv_row(stats_vbox, "HEAT BOOST")
 	_stat_dps = _add_kv_row(stats_vbox, "DPS")
 	_stat_energy = _add_kv_row(stats_vbox, "ENERGY")
+	_stat_shield = _add_kv_row(stats_vbox, "SHIELD", Color(0.35, 0.80, 1.0))
 	_stat_tractor = _add_kv_row(stats_vbox, "TRACTOR")
 
 	stats_vbox.add_child(HSeparator.new())
@@ -341,6 +386,8 @@ func _build_ui() -> void:
 	_combo_overcharge = _add_kv_row(stats_vbox, "OVERCHARGE", Color(1.0, 0.80, 0.25))
 	_combo_heat = _add_kv_row(stats_vbox, "HEAT-BOOST", Color(1.0, 0.52, 0.22))
 	_combo_resonance = _add_kv_row(stats_vbox, "RESONANCE", Color(0.75, 0.45, 1.0))
+	_combo_flux_shield = _add_kv_row(stats_vbox, "FLUX SHIELD", Color(0.35, 0.85, 1.0))
+	_combo_flux_siphon = _add_kv_row(stats_vbox, "FLUX SIPHON", Color(0.90, 0.42, 1.0))
 
 	_galaxy_btn = Button.new()
 	_galaxy_btn.name = "GalaxyButton"
@@ -422,7 +469,8 @@ func set_state(
 	inventory: Dictionary,
 	credits: int,
 	sector_id: String,
-	outer_ring_unlocked: bool
+	outer_ring_unlocked: bool,
+	p_owned_hulls: Array = []
 ) -> void:
 	_build_ui()
 	_grid = grid
@@ -430,6 +478,12 @@ func set_state(
 	_credits = credits
 	_sector_id = sector_id
 	_outer_ring_unlocked = outer_ring_unlocked
+	if not p_owned_hulls.is_empty():
+		_owned_hulls.clear()
+		for h in p_owned_hulls:
+			_owned_hulls.append(String(h))
+	elif _owned_hulls.is_empty():
+		_owned_hulls = ["viper"]
 
 	if selected_module_id.is_empty() or int(_inventory.get(selected_module_id, 0)) <= 0:
 		selected_module_id = ""
@@ -621,12 +675,42 @@ func _refresh_all() -> void:
 		_unlock_btn.text = "UNLOCK OUTER RING (%d CR)" % OUTER_RING_COST
 		_unlock_btn.disabled = (_credits < OUTER_RING_COST)
 
+	_refresh_hull_buttons()
 	_refresh_inventory_list()
 	_refresh_shop_buttons()
 	_refresh_selection_header()
 	_refresh_grid_cells()
 	_refresh_stats()
 	_layout_grid_cells()
+
+
+func _refresh_hull_buttons() -> void:
+	var active_hull: String = _grid.hull_id if _grid != null else "viper"
+	for hid in _hull_buttons:
+		var btn: Button = _hull_buttons[hid] as Button
+		if btn == null:
+			continue
+		var hull_def: Dictionary = GameData.get_hull(hid)
+		var lbl: String = String(hull_def.get("label", hid.to_upper()))
+		var cost: int = int(hull_def.get("cost", 0))
+		var is_equipped: bool = (hid == active_hull)
+		var is_owned: bool = is_equipped or _owned_hulls.has(hid)
+		if is_equipped:
+			btn.text = "%s [EQ]" % lbl
+			btn.disabled = false
+			btn.add_theme_color_override("font_color", Color(0.85, 0.98, 1.0))
+			_apply_cell_style(btn, Color(0.10, 0.30, 0.45, 0.95), Color(0.32, 0.92, 1.0, 1.0))
+		elif is_owned:
+			btn.text = "%s [OWN]" % lbl
+			btn.disabled = false
+			btn.add_theme_color_override("font_color", Color(0.78, 0.96, 0.82))
+			_apply_cell_style(btn, Color(0.08, 0.18, 0.16, 0.90), Color(0.32, 0.82, 0.55, 0.85))
+		else:
+			btn.text = "%s %dCR" % [lbl, cost]
+			btn.disabled = (_credits < cost)
+			var can_afford: bool = (_credits >= cost)
+			btn.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42) if can_afford else Color(0.55, 0.60, 0.68))
+			_apply_cell_style(btn, Color(0.08, 0.10, 0.16, 0.88), Color(0.85, 0.70, 0.25, 0.80) if can_afford else Color(0.24, 0.28, 0.36, 0.60))
 
 
 func _refresh_inventory_list() -> void:
@@ -734,11 +818,14 @@ func _refresh_stats() -> void:
 	_stat_boost.text = "+%.0f" % float(st.get("firing_thrust_bonus", 0.0))
 	_stat_dps.text = "%.1f" % float(st.get("total_dps", 0.0))
 	_stat_energy.text = "%.0f (+%.0f/s)" % [float(st.get("energy_max", 0.0)), float(st.get("energy_regen", 0.0))]
+	_stat_shield.text = "%.0f (+%.0f/s)" % [float(st.get("shield_max", 0.0)), float(st.get("shield_regen", 0.0))]
 	_stat_tractor.text = "%.0fm" % float(st.get("tractor_range", 12.0))
 
 	_combo_overcharge.text = "%d" % int(st.get("combo_overcharge_count", 0))
 	_combo_heat.text = "%d" % int(st.get("combo_heat_engine_count", 0))
 	_combo_resonance.text = "%d" % int(st.get("combo_resonance_count", 0))
+	_combo_flux_shield.text = "%d" % int(st.get("combo_flux_shield_count", 0))
+	_combo_flux_siphon.text = "%d" % int(st.get("combo_flux_siphon_count", 0))
 
 
 func _layout_grid_cells() -> void:
@@ -808,6 +895,12 @@ func _on_grid_overlay_draw() -> void:
 		elif ltype == "resonance":
 			col = Color(0.76, 0.42, 1.0, 0.95)
 			badge = "RES"
+		elif ltype == "FLUX_SHIELD" or ltype == "flux_shield":
+			col = Color(0.32, 0.86, 1.0, 0.95)
+			badge = "FS+" if bool(link.get("boosted", false)) else "FS"
+		elif ltype == "FLUX_SIPHON" or ltype == "flux_siphon":
+			col = Color(0.92, 0.38, 1.0, 0.95)
+			badge = "SIP"
 		_grid_overlay.draw_line(p0, p1, col, 3.0, true)
 		_grid_overlay.draw_circle(p0, 4.0, col)
 		_grid_overlay.draw_circle(p1, 4.0, col)
@@ -841,6 +934,10 @@ func get_launch_button() -> Button:
 
 func get_unlock_ring_button() -> Button:
 	return _unlock_btn
+
+
+func get_hull_button(hull_id: String) -> Button:
+	return _hull_buttons.get(hull_id) as Button
 
 
 static func _apply_panel_style(panel: PanelContainer, bg: Color, border: Color) -> void:

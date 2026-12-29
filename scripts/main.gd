@@ -5,10 +5,12 @@ enum Mode { GALAXY, HANGAR, COMBAT }
 
 const BGM_HANGAR_PATH: String = "res://assets/audio/bgm_hangar.mp3"
 const BGM_COMBAT_PATH: String = "res://assets/audio/bgm_combat.mp3"
+const BGM_BOSS_PATH: String = "res://assets/audio/bgm_boss.mp3"
 const SFX_MIX_RATE: int = 22050
 
 var mode: Mode = Mode.GALAXY
 var player_grid: ShipGrid = null
+var owned_hulls: Array[String] = ["viper"]
 var credits: int = 100
 var inventory: Dictionary = {
 	"armor": 1,
@@ -103,6 +105,7 @@ func _wire_signals() -> void:
 		)
 		hangar_ui.buy_module_requested.connect(_on_hangar_buy_module)
 		hangar_ui.unlock_outer_ring_requested.connect(_on_hangar_unlock_outer_ring)
+		hangar_ui.hull_switch_requested.connect(_on_hull_switch_requested)
 		hangar_ui.grid_modified.connect(func() -> void:
 			_play_sfx("ui_click")
 		)
@@ -140,8 +143,29 @@ func _process(_delta: float) -> void:
 			ctrl["tractor_held"],
 			ctrl["touch_mode"]
 		)
-	if combat_hud != null:
-		combat_hud.update_hud(combat_world, credits)
+	_update_combat_hud_now()
+
+
+func _update_combat_hud_now() -> void:
+	if combat_hud == null or combat_world == null:
+		return
+	var sh_hp: float = -1.0
+	var sh_max: float = -1.0
+	if combat_world.has_method("get_shield_hp"):
+		sh_hp = float(combat_world.call("get_shield_hp"))
+	if combat_world.has_method("get_shield_max"):
+		sh_max = float(combat_world.call("get_shield_max"))
+	if (sh_hp < 0.0 or sh_max < 0.0) and combat_world.player_ship != null:
+		var p: ShipActor = combat_world.player_ship
+		if p.has_method("get_shield_hp"):
+			sh_hp = float(p.call("get_shield_hp"))
+		elif p.get("shield_hp") != null:
+			sh_hp = float(p.get("shield_hp"))
+		if p.has_method("get_shield_max"):
+			sh_max = float(p.call("get_shield_max"))
+		elif p.grid != null:
+			sh_max = float(p.grid.stats.get("shield_max", 0.0))
+	combat_hud.update_hud(combat_world, credits, sh_hp, sh_max)
 
 
 func enter_galaxy() -> void:
@@ -172,7 +196,7 @@ func enter_hangar() -> void:
 		galaxy_ui.visible = false
 	if hangar_ui != null:
 		hangar_ui.visible = true
-		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked)
+		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked, owned_hulls)
 	if combat_hud != null:
 		combat_hud.visible = false
 		combat_hud.hide_result()
@@ -196,8 +220,7 @@ func start_combat(sector_id: String = "") -> void:
 	if combat_world != null:
 		combat_world.visible = true
 		combat_world.start_sector(selected_sector_id, player_grid)
-	if combat_hud != null and combat_world != null:
-		combat_hud.update_hud(combat_world, credits)
+	_update_combat_hud_now()
 	_play_bgm(BGM_COMBAT_PATH)
 
 
@@ -212,7 +235,7 @@ func _on_hangar_buy_module(module_id: String) -> void:
 	inventory[module_id] = int(inventory.get(module_id, 0)) + 1
 	if hangar_ui != null:
 		hangar_ui.select_module(module_id)
-		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked)
+		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked, owned_hulls)
 	_play_sfx("credits")
 
 
@@ -224,8 +247,35 @@ func _on_hangar_unlock_outer_ring() -> void:
 	if player_grid != null:
 		player_grid.unlock_outer_ring()
 	if hangar_ui != null:
-		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked)
+		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked, owned_hulls)
 	_play_sfx("tractor_attach")
+
+
+func _on_hull_switch_requested(hull_id: String) -> void:
+	var hull_def: Dictionary = GameData.get_hull(hull_id)
+	if hull_def.is_empty():
+		return
+	if player_grid != null and player_grid.hull_id == hull_id:
+		return
+	var is_owned: bool = owned_hulls.has(hull_id)
+	if not is_owned:
+		var cost: int = int(hull_def.get("cost", 0))
+		if credits < cost:
+			return
+		credits -= cost
+		owned_hulls.append(hull_id)
+	if player_grid != null:
+		for uid_key in player_grid.modules:
+			var mod: Dictionary = player_grid.modules[uid_key]
+			var mid: String = String(mod["module_id"])
+			if mid != "core":
+				inventory[mid] = int(inventory.get(mid, 0)) + 1
+	player_grid = GameData.create_hull_grid(hull_id)
+	if outer_ring_unlocked:
+		player_grid.unlock_outer_ring()
+	if hangar_ui != null:
+		hangar_ui.set_state(player_grid, inventory, credits, selected_sector_id, outer_ring_unlocked, owned_hulls)
+	_play_sfx("ui_click" if is_owned else "tractor_attach")
 
 
 func _on_combat_abort() -> void:
@@ -236,6 +286,8 @@ func _on_combat_abort() -> void:
 
 
 func _on_combat_wave_changed(current_wave: int, total_waves: int, is_boss_wave: bool) -> void:
+	if is_boss_wave:
+		_play_bgm(BGM_BOSS_PATH)
 	if combat_hud != null:
 		if is_boss_wave:
 			combat_hud.show_toast("WAVE %d/%d - BOSS" % [current_wave, total_waves], 2.4)
@@ -254,13 +306,13 @@ func _on_combat_sector_cleared(sector_id: String, reward_credits: int, reward_mo
 		mod_names.append(String(def.get("label", mid.to_upper())))
 	if combat_hud != null:
 		var mod_str: String = ", ".join(mod_names) if not mod_names.is_empty() else "NONE"
-		combat_hud.update_hud(combat_world, credits)
+		_update_combat_hud_now()
 		combat_hud.show_result(true, sector_id, "+%d CR | +%s" % [reward_credits, mod_str])
 
 
 func _on_combat_player_defeated(sector_id: String) -> void:
 	if combat_hud != null:
-		combat_hud.update_hud(combat_world, credits)
+		_update_combat_hud_now()
 		combat_hud.show_result(false, sector_id, "GRID RESTORED")
 
 
